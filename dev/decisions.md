@@ -12613,3 +12613,83 @@ Steps 4–6 (D333–D335) add declared costs, the static bound and atomic evalua
   expectation carry `steps` (`null` in the plain configuration).
 - **Docs.** `docs/language.md` ("Steps"), `docs/cookbook.md` ("Budgets for script you did
   not write": the error, a budget for one evaluation), `docs/reply-json.md` (1.3).
+
+## D333. Declared native costs, `Args::spend`, and the check after the lookup
+
+*Step 4 of `dev/requirements-0003-0005.md` (note 0003, §1.3; owner's answers Q1, Q3): a
+native counted one step whatever it did, so a native that walks 10,000 entries, or does the
+work of a path search, spent what `{+ 1 2}` spends. Now it declares what it costs, or
+charges for its data as it goes, and the static bound (D334) reads the same declarations.*
+
+- **`FuncRef::cost(n)`**: a call spends `n` steps in place of one, charged before the
+  native runs; its arguments spend their own. `cost_unbounded()` and `evaluates_once()` are
+  for the static bound only and change nothing at run time: the first marks a native whose
+  cost no bound can know (it calls back into script, evaluates a raw argument more than
+  once, or spends what its data says), the second a native taking raw arguments
+  (`Raw<...>`, a rest read through `Args`) that evaluates each at most once (owner's Q3: such
+  a native is unbounded unless it declares this or a cost). All three are out of line and
+  kept in shipping.
+- **`Args::spend(n)`** charges the evaluation `n` more steps and returns `Expected<void>`:
+  when they are not there, the same Limit error a call gets ("the step budget of N ran
+  out"), located at the native's call with the script stack, for the native to return. It
+  goes through the same slow path as a call (`Impl::spend`, `more_steps(n)`), so the hook,
+  evaluation budgets (D332) and `steps_out` behave alike.
+- **The check after the lookup.** `call_body` no longer decrements before the head is
+  resolved. After it: `cost = f ? f->cost : 1` (a message reads no cost field, it charges
+  one), then `if (steps < cost) [[unlikely]] more_steps(cost)`, then `steps -= cost`. A
+  command whose head names nothing now fails without charging, as it does nothing.
+- **Where the cost lives.** `Function::cost`, a `uint32_t` in the 4 bytes of padding after
+  `overload_count` (the record is name, thunk, callable, min, max, count, then the 24-byte
+  counters; `cost` fills offset 36), so a call reads it from the cache line it already
+  reads. `cost_kind` (default, declared, unbounded) and `evaluates_once` are cold, after
+  `line`. A `{func}` or `{override}` resets all three (a script function's calls count for
+  themselves), and `run_autorun`'s journal (D146) saves and restores them with the rest of
+  the function, so retracting an override brings the native's cost back.
+- **`more_steps(cost)`** generalises D332's: it looks for the innermost level whose budget
+  left (count plus slack) is short of `cost`; an evaluation's is a hard stop that takes what
+  was left of that budget; otherwise the hook is asked once, seeing `steps_left()` (what is
+  left, no longer always 0), and if the grant still leaves too few the Context's count goes
+  to 0 and `steps_out` is set, as before. With every cost 1 this is D266's behaviour exactly.
+- **Baker's own natives declare** (owner's Q3, "honestly"). `evaluates_once()`: `if`, `set`,
+  `do`, `func`, `override`, `+`, `-`, `*`, `+=`, `-=`, `*=`, `/=`, `<`, `<=`, `>`, `>=`,
+  `and`, `or` (raw parameters, or a rest read through `Args`, each argument at most once;
+  `func`, `override`, `class` and `extend` evaluate none), `class`, `extend`, `new` (each
+  parameter value once), `wait`, `wait_for`, `wait_tick` (nothing, outside a task), and the
+  rule function `data`. `cost_unbounded()`: `data.sum`, which now spends a step per record
+  it sums; and the console's `config.effect`, `config.diff` and `config.journal` (their work
+  is the stack's size) and every `config.*` command that changes the stack (`set`,
+  `clear_scratch`, `toggle`, `reload`, `restore`, `undo`, `redo`, `write_back`, `promote`),
+  since a change runs the reload callbacks, the host's code. The reading commands cost one.
+- **Not done: `MethodRef::cost`.** The note's design lists it, but also says a message reads
+  no cost field and charges one; charging a declared cost on a message would put a load on
+  `send`'s path for every message. A native method charges for its data with
+  `Args::spend`. Left until a host asks.
+- **Shipping and determinism.** All of it works in shipping; costs are integers fixed at
+  registration, so counts stay the same on every platform. With `BAKER_STEP_BUDGET` off the
+  check compiles out, `spend` succeeds without counting, and D256's count is unchanged.
+- **Costs.** `tools/count_instructions.py` against D332 (d2cce51), release, this machine:
+
+  | case | D332 | D333 | change |
+  |---|---:|---:|---:|
+  | call | 331.0 | 332.0 | +0.30% |
+  | var | 511.0 | 512.0 | +0.20% |
+  | overload | 678.0 | 678.0 | 0 |
+  | declared | 531.0 | 532.0 | +0.19% |
+  | message | 136.0 | 136.0 | 0 |
+  | message_loose | 115.0 | 115.0 | 0 |
+  | handle_all | 4,772.0 | 4,772.0 | 0 |
+  | frame | 200.0 | 200.0 | 0 |
+
+  One instruction a function call: the load of `f->cost`, where the decrement needed none
+  (the compare and subtract replace the decrement and its test one for one). `var` and
+  `declared` each make one function call per operation; `overload` moved within noise of
+  zero; messages, which charge the constant, are unchanged.
+- **Tests** (`tests/script/test_eval.cpp`): a cost-40 native spends 40 plus its arguments;
+  `spend` charges and, past the budget, fails with the budget named and located; a call
+  costing more than is left fails and leaves 0, unless the hook grants enough, and the hook
+  sees what is left; inside an evaluation's own budget a cost is charged against it and the
+  stop is hard; an `{override}` costs one, and `run_autorun`'s retraction restores the
+  native's cost. The plain configuration (`BAKER_STEP_BUDGET` off) checks nothing is charged.
+- **Docs.** `docs/language.md` ("Steps": natives' costs and `spend`), `docs/cookbook.md`
+  ("Budgets for script you did not write": natives that do more than a call), and the
+  budget's block in `script.hpp`.

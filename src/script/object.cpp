@@ -515,6 +515,9 @@ void Context::Impl::note_function(Symbol name) {
         entry.overloads = f->overloads;
         entry.file = f->file;
         entry.line = f->line;
+        entry.cost = f->cost;
+        entry.cost_kind = f->cost_kind;
+        entry.evaluates_once = f->evaluates_once;
     }
     autorun_functions.push_back(std::move(entry));
 }
@@ -545,6 +548,11 @@ void Context::Impl::retract_autorun() {
             f.overloads = std::move(s.overloads);
             f.file = s.file;
             f.line = s.line;
+            f.cost = s.cost;
+            f.cost_kind = s.cost_kind;
+            f.evaluates_once = s.evaluates_once;
+        } else {
+            f.reset_cost();
         }
         f.refresh();
     }
@@ -793,7 +801,8 @@ void register_object_builtins(Context& ctx) {
              "otherwise `Name` is a script class for `new`. In a handler, `$this` is the "
              "object and `[name]` its property or parameter. `(@handles name...)` declares "
              "the messages the class handles, for `check`; dispatch never reads it.")
-            .usage("{class Name (method ($params...) body...)...}");
+            .usage("{class Name (method ($params...) body...)...}")
+            .evaluates_once();  // a handler's body is not run
     if (auto r = ctx.func("extend", extend_class))
         r->doc(
              "`{extend Name (method ($params...) body...) ...}`: adds script handlers to a class, "
@@ -801,7 +810,8 @@ void register_object_builtins(Context& ctx) {
              "`Name` is a `{class}` or a bound C++ type. Run it after the `{class}`: a "
              "redefinition replaces every handler. A `(@handles name...)` adds to the class's "
              "declared messages.")
-            .usage("{extend Name (method ($params...) body...)...}");
+            .usage("{extend Name (method ($params...) body...)...}")
+            .evaluates_once();
 
     // {new Class [name] (param value)...}
     auto make = [](Args a) -> Expected<Node> {
@@ -854,7 +864,8 @@ void register_object_builtins(Context& ctx) {
         r->doc(
              "`{new Class [name] (param value)...}`: creates an object of a script class or of "
              "a default-constructible bound type, owned by the Context, and returns it.")
-            .usage("{new Class [name] (param value)...}");
+            .usage("{new Class [name] (param value)...}")
+            .evaluates_once();  // each parameter's value once
 
     auto destroy = [](Context& c, Node object) -> Expected<Node> {
         Context::Impl& impl = c.impl();

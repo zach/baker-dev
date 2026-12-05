@@ -242,12 +242,6 @@ Expected<Node> Context::Impl::eval(const Node& n) {
 
 BAKER_INLINE Expected<Node> Context::Impl::call_body(const Array& command, Counters** counted) {
     if (command.empty()) return bad_head(command);
-    // A step a call (Context::set_step_budget). At 0, the hook may grant more.
-    if constexpr (kStepBudget) {
-        if (steps-- == 0) [[unlikely]] {
-            if (!more_steps()) return out_of_steps(command, stopped_budget);
-        }
-    }
     // The head names a function, or is an object: named, an Object node, or a command or
     // variable that evaluates to one (spec §5, "Object commands evaluate slot 0").
     const Node& head = command[0];
@@ -274,6 +268,15 @@ BAKER_INLINE Expected<Node> Context::Impl::call_body(const Array& command, Count
         target = r->object_handle();
     } else {
         return bad_head(command);
+    }
+    // The call's steps (Context::set_step_budget): a function's declared cost, from its hot
+    // fields (FuncRef::cost), or one for a message. Short, and the hook may grant more.
+    if constexpr (kStepBudget) {
+        const uint64_t cost = f ? f->cost : 1;
+        if (steps < cost) [[unlikely]] {
+            if (!more_steps(cost)) return out_of_steps(command, stopped_budget);
+        }
+        steps -= cost;
     }
     // Deep recursion is an error, not a crash: at most kMaxDepth calls, and at most
     // stack_budget bytes of stack below the outermost one (a debug build's frames are large).
@@ -555,26 +558,30 @@ void Context::Impl::set_context_steps(uint64_t n, bool add) {
     steps = recount(step_scope, n);
 }
 
-// The decrement that found 0 wrapped: back to 0. If an evaluation's own budget is what ran
-// out, the call fails and the hook is not asked: that budget is hard. Otherwise the hook sees
-// what is left and a budget it sets stands; its grant adds to that. A call the hook makes
-// runs on what it set, and cannot ask the hook again. Then one step for the call that asked
-// (D266).
-BAKER_COLD bool Context::Impl::more_steps() {
-    steps = 0;
-    // The innermost level whose budget left (its count, 0 here, plus its slack) is 0. A
-    // level with slack is held by the one outside it, whose count is then 0 too.
-    auto evaluation_spent = [this] {
-        for (const StepScope* s = step_scope; s; s = s->outer) {
-            if (s->slack == 0 && s->limit != kUnlimitedSteps) {
+// Fewer than `cost` steps are left. If an evaluation's own budget is what is short, the call
+// fails and the hook is not asked: that budget is hard. Otherwise the hook sees what is left
+// and a budget it sets stands; its grant adds to that. A call the hook makes runs on what it
+// set, and cannot ask the hook again. The caller then spends `cost` (D266). A call that
+// fails spends what was left of the budget that was short, so the count is 0 after it, as
+// it was when every call cost one step.
+BAKER_COLD bool Context::Impl::more_steps(uint64_t cost) {
+    // The innermost level whose budget left (its count plus its slack) is short. A level
+    // whose budget has more is held by the one outside it, which is as short.
+    auto evaluation_short = [this, cost] {
+        uint64_t count = steps;
+        for (StepScope* s = step_scope; s; s = s->outer) {
+            if (count + s->slack < cost && s->limit != kUnlimitedSteps) {
                 stopped_budget = s->limit;
+                steps = 0;  // its levels inside it hold no more than it
+                s->slack = 0;
                 return true;
             }
-            if (s->extra != 0) break;
+            count += s->extra;
+            if (count >= cost) break;
         }
         return false;
     };
-    if (evaluation_spent()) return false;
+    if (evaluation_short()) return false;
     if (step_hook && !in_step_hook) {
         in_step_hook = true;
         const uint64_t granted = step_hook(step_user, self);
@@ -583,13 +590,13 @@ BAKER_COLD bool Context::Impl::more_steps() {
             step_budget > kUnlimitedSteps - granted ? kUnlimitedSteps : step_budget + granted;
         set_context_steps(granted, true);
     }
-    if (steps == 0) {
-        if (evaluation_spent()) return false;
+    if (steps < cost) {
+        if (evaluation_short()) return false;
         stopped_budget = step_budget;
+        set_context_steps(0, false);
         steps_out = true;
         return false;
     }
-    --steps;
     return true;
 }
 
@@ -1000,7 +1007,33 @@ FuncRef& FuncRef::status(Status status, Symbol replacement) {
     return *this;
 }
 
+FuncRef& FuncRef::cost(uint32_t steps) {
+    auto* f = static_cast<Function*>(f_);
+    f->cost = steps;
+    f->cost_kind = CostKind::Declared;
+    return *this;
+}
+
+FuncRef& FuncRef::cost_unbounded() {
+    static_cast<Function*>(f_)->cost_kind = CostKind::Unbounded;
+    return *this;
+}
+
+FuncRef& FuncRef::evaluates_once() {
+    static_cast<Function*>(f_)->evaluates_once = true;
+    return *this;
+}
+
 // --- Args, Raw, VarRef ---
+
+Expected<void> Args::spend(uint64_t steps) const {
+    if constexpr (kStepBudget) {
+        Context::Impl& impl = ctx_->impl();
+        if (!impl.spend(steps))
+            return Unexpected(out_of_steps(*command_, impl.stopped_budget).error());
+    }
+    return {};
+}
 
 Expected<Node> Args::eval_node(const Node& n) const {
     Expected<Node> r = ctx_->impl().eval(n);

@@ -97,6 +97,11 @@ public:
     [[nodiscard]] ObjectBase* self() const noexcept { return self_; }
     // An error naming this function and located at this call.
     [[nodiscard]] Error error(std::string_view message, ErrorCode code = ErrorCode::Type) const;
+    // Charges the evaluation `steps` more, for work that grows with the data: a native that
+    // walks 10,000 entries spends 10,000, so a budget bounds it as it bounds script. Fails as
+    // a call does when they are not there: a Limit error naming the budget, located at this
+    // call, to be returned. Nothing with BAKER_STEP_BUDGET off.
+    [[nodiscard]] Expected<void> spend(uint64_t steps) const;
 
     // `first` is the index in `command` of the first argument: 1 for {f ...}, 2 for
     // {object method ...}.
@@ -693,6 +698,18 @@ public:
     }
     // `replacement` names what to use instead of a Deprecated function.
     FuncRef& status(Status status, Symbol replacement = {});
+    // The steps a call spends, in place of one, charged before it runs: a native that does
+    // the work of many calls (a path search, a sort) costs what it does, and cost_bound
+    // counts the same. A native's arguments still spend their own steps. Kept in shipping.
+    FuncRef& cost(uint32_t steps);
+    // For cost_bound: no bound can be known, because the native calls back into script,
+    // evaluates a raw argument more than once, or spends (Args::spend) what its data says.
+    // A call still spends its cost, plus what it spends.
+    FuncRef& cost_unbounded();
+    // For cost_bound: a native that takes its arguments raw (Raw<...>, Args) evaluates each
+    // at most once, so its bound is its cost plus its arguments'. Without it (or a cost),
+    // such a native is unbounded.
+    FuncRef& evaluates_once();
 
 private:
     void set_doc(std::string_view text);
@@ -976,14 +993,15 @@ public:
     void set_stack_budget(size_t bytes) noexcept;
 
     // The execution budget: every call (of a native or script function, or a message to an
-    // object) spends one step, so the count is the same on every run of the same script, as
-    // a replay or a headless simulation needs. Script has no loop that is not a call, so a
-    // runaway {func} from a mod or a live overlay spends it too. When the last step is
-    // spent, the hook, if set, is asked for more: it returns how many it grants (it may check
-    // the time, or sample the call stack, as a profiler would), and 0 ends the call that ran
-    // out with a Limit error naming the budget ("the step budget of 10000 ran out", grants
-    // included), which unwinds as any error does. The hook sees steps_left() at 0, and its
-    // grant adds to a budget it sets; a call it makes cannot ask it again. Without a hook
+    // object) spends one step, or a native's declared cost (FuncRef::cost) and what it spends
+    // for its data (Args::spend), so the count is the same on every run of the same script,
+    // as a replay or a headless simulation needs. Script has no loop that is not a call, so a
+    // runaway {func} from a mod or a live overlay spends it too. When a call needs more than
+    // is left, the hook, if set, is asked for more: it returns how many it grants (it may
+    // check the time, or sample the call stack, as a profiler would), and too few end the
+    // call with a Limit error naming the budget ("the step budget of 10000 ran out", grants
+    // included), which unwinds as any error does. The hook sees steps_left(), what is left,
+    // and its grant adds to a budget it sets; a call it makes cannot ask it again. Without a hook
     // the call fails at once. The steps left stay at 0 until set again, so the scripts that
     // follow fail too: set them once a frame, or before each command a console runs, or give
     // each evaluation its own budget (EvalLimits), which leaves the Context's count usable.
@@ -991,7 +1009,7 @@ public:
     // after it run at the next tick, in order (D266). The default, kUnlimitedSteps, is never
     // spent in practice. Inside an evaluation with EvalLimits, steps_left() is what that
     // evaluation may still spend, and set_step_budget sets the Context's count beneath it.
-    // Costs one decrement a call; a build with BAKER_STEP_BUDGET off (kStepBudget false)
+    // Costs a compare and a subtract a call; a build with BAKER_STEP_BUDGET off (kStepBudget false)
     // compiles the check out, and then set_step_budget and set_step_hook do nothing,
     // steps_left is kUnlimitedSteps and EvalLimits::steps is not enforced.
     static constexpr uint64_t kUnlimitedSteps = UINT64_MAX;
