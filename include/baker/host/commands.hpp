@@ -36,7 +36,7 @@
 //                                  --baker-json: the transaction as baker.changes/1
 //   eval [--baker-seed N] [--baker-json] "{command}"...
 //                                  each command's result on the game reset with seed N
-//                                  (default 1); --baker-json: one baker.reply/1.2 line each
+//                                  (default 1); --baker-json: one baker.reply/1.3 line each
 //   sim [--baker-scenario NAME]... [--baker-seed N | --baker-seeds A-B]
 //       [--baker-step-hz N] [--baker-json] [--baker-results DIR]
 //                                  runs the project's scenarios (all, or those named, by

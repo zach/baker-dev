@@ -775,10 +775,25 @@ budgets on the Context bound it, on one thread or many.
   live overlay can stay shallow and still hang a frame. `Context::set_step_budget(n)` gives
   the Context n steps; every call spends one, so a script spends the same on every run, as
   a replay or a headless simulation needs.
-- **When the steps run out** the call fails with a Limit error, and so does every call
-  after it until the budget is set again: set it once a frame, or before each console
-  command. A Scheduler's tick stops at that point, so a runaway task ends with the error
-  and the tasks after it wait for the next tick rather than fail with it (D266).
+- **When the steps run out** the call fails with a Limit error that names the budget ("the
+  step budget of 10000 ran out"), and so does every call after it until the budget is set
+  again: set it once a frame, or before each console command. A Scheduler's tick stops at
+  that point, so a runaway task ends with the error and the tasks after it wait for the
+  next tick rather than fail with it (D266).
+- **A budget for one evaluation.** `ctx.eval(node, {.steps = 500})`, `ctx.run(nodes, {...})`
+  and `eval_request(ctx, line, sink, {...})` run one mod's command, one handler or one
+  console request on at most that many steps. It nests inside the Context's budget: the
+  evaluation runs on whichever is smaller, and what it spends comes off both, so a per-frame
+  budget still bounds every mod together. When its own budget runs out the call fails and
+  the hook is not asked, since a per-call limit is meant to be hard; the Context keeps what
+  it had beyond it, so the next mod's command runs. `eval_request`'s reply says what the
+  request spent (`"steps"`).
+
+  ```cpp
+  ctx.set_step_budget(200'000);                      // the frame, every mod together
+  for (const Node& handler : mod_handlers)
+      if (auto r = ctx.eval(handler, {.steps = 5'000}); !r) disable_mod(r.error());
+  ```
 - **The step hook.** `set_step_hook(fn, user)` is asked first and may grant more, for a
   time limit (grant 10,000 steps and check the clock each time it is asked) or a sampling
   profiler (read `top_frame()` in it).
@@ -962,9 +977,9 @@ people. Two calls give it what it needs:
 
 ```
 > (1 {config.explain player.speed})
-{"schema":"baker.reply/1.2","id":1,"ok":true,"text":"...","value":[
+{"schema":"baker.reply/1.3","id":1,"ok":true,"text":"...","value":[
   {"layer":"default","value":4.5,"standing":"shadowed","file":"default.dta","line":3},
-  {"layer":"local","value":6,"standing":"wins","file":"local/me.dta","line":1}]}
+  {"layer":"local","value":6,"standing":"wins","file":"local/me.dta","line":1}],"steps":1}
 ```
 
 ## Threads

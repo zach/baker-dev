@@ -315,6 +315,9 @@ std::string run(const baker::Allocator& alloc) {
         std::string reply;
         baker::eval_request(ctx, "(7 {config.source enemy.grunt.speed})", baker::string_out(reply));
         baker::eval_request(ctx, "(8 {config.get numbers})", baker::string_out(reply));
+        // A request's own budget: what it spends, and where it runs out (D332).
+        baker::eval_request(ctx, "(9 {fib 12})", baker::string_out(reply), {.steps = 10'000});
+        baker::eval_request(ctx, "(10 {fib 20})", baker::string_out(reply), {.steps = 500});
         out += "== replies\n" + reply;
     }
 
