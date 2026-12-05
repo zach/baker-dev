@@ -12302,3 +12302,71 @@ the cookbook answer it. No lock was added anywhere. (D326 is a sibling's determi
   four threads inserting nothing but new names get about 2 million a second between them
   against 3–4 million on one: that is a load's first sight of a name, once per process, and
   workers loading the same stack find its names already made.
+
+## D330. `(@whole)` in shapes, and the merge rules a session reads from them
+
+*Step 7 of `dev/requirements-0003-0005.md` (note 0005, §3; the owner's Q8 and Q9): a field
+whose nested lists are one value. This step declares and records it; the merge reads it in
+step 8 (D331).* An expression written as data, `(when (all a (not b)))`, is a tagged list,
+so a layer that restates it as `(when (any c d))` merges by tag and leaves `(when (all a
+(not b)) (any c d))`. Small expression languages compiled from data need the field replaced.
+
+- **The declaration (Q8).** `(@whole)` is field metadata on any type: `(when any
+  (@whole))`, `(reward (list reward_item) (@whole))`, `(n int (@whole))`.
+  `shape::Field::whole` stores it; it takes no values (`(@whole yes)` is an error). A
+  redeclaration that omits it keeps it, as other metadata is kept, so there is nothing to
+  drop.
+- **Refused.**
+  - *Views:* a whole field in a `(@view)` shape must be `(@view no)`, as an `any` field
+    must be (D277): `view_shapes` reports "is (@whole), one value of any shape, which no
+    member holds yet". A `Node` member can come when a host asks.
+  - *The pack rule (D145):* a softer pack's redeclaration that adds `(@whole)` to a harder
+    pack's field loosens it (`loosens`): a warning, and the harder declaration stands. A
+    harder pack may add it to a softer pack's field; a field a softer pack declares first is
+    its own.
+- **The rules in the session.** `LoadSession` keeps `Rc<WholeRules> whole`
+  (`src/data/whole.hpp`): one `WholeRule` per whole field, with its shape's name, `(@at ...)`
+  path (split at dots, as the shape library splits it) and `(@keyed)`, read straight from the
+  forms. `baker::data` still does not depend on `baker::shape`.
+  - *When they are built.* `SessionAccess::add_shape`, which the parser and a cache's replay
+    both call, asks `touches_rules(form, rules)`: one pass over the form's fields for a
+    `(@whole)` metadata child (`Array::meta`, nothing for a field without metadata), plus a
+    scan of the rules' shape names when there are rules. Only a form that marks a field
+    whole, names a shape the rules hold (a new `(@at ...)` moves its rules), or replaces a
+    form while rules exist rebuilds them, from all the session's forms
+    (`build_whole_rules`), combined as `shape::Set::add` combines declarations: a shape's
+    last `(@at ...)` holds, `(@keyed)` once is keyed, a whole field stays whole, a form
+    holding a verb is skipped, and the pack rule above. A session with no `(@whole)` holds
+    null.
+  - *Per declaring layer (Q9).* A Config's layer reads into a copy of the session after the
+    layer below (`LayerState::after`), so the session after layer *k* holds the rules of
+    layers 0 to *k*: the rules in force above *k*. Copies share the `Rc`; a form that
+    changes the rules replaces it, never changes it. Step 8 hands layer *k*'s merge the
+    rules of the session below it.
+  - *The cache* needs no format change: it keeps the forms (`(shapes (file line root
+    FORM))`, D261), `(@whole)` is not a note so `--drop-metadata` keeps it (D268), and the
+    replay calls `add_shape`, which rebuilds the rules. A stack image's layer sections record
+    no forms; step 8 gives them the rules.
+- **Where step 7 ends.** The merge, the per-layer rules a merge site reads, the stack image,
+  and the one merge helper are step 8: they change the merge and are measured together. The
+  tools (leaves, folds, `promote`, write-back and `config.set`, the shape walk, `format`),
+  the shapes JSON and the documentation are steps 9 and 10.
+- **Tests** (`tests/shape/test_whole.cpp`, white-box: the shape tests now see `src/`): the
+  metadata on `any`, a list of shapes and `int`; `(@whole yes)`; a view refuses a whole
+  field unless `(@view no)`; the pack rule both ways; the rules follow a shape's later
+  `(@at ...)` and `(@keyed)`, and dotted paths; a session without `(@whole)` holds null, and
+  copies and unrelated forms share the rules; a cache replay, with and without
+  `drop_metadata`, gives the same rules. And the session's rules equal `shape::Set`'s flags
+  for every `.dta` file under `tests/`, `stacks/` and `examples/` that declares a `#shape`
+  and reads alone (17 files, none with `(@whole)` yet) and for fixtures that mark fields
+  whole.
+- **Numbers** (`tools/count_instructions.py` against main, 200682a; instructions per
+  operation): parse 1,915,327 to 1,915,889 (+0.03%, the field pass and the session's copy
+  of one more `Rc`), merge 1,227,976 to 1,227,758 (−0.02%, the merge is unchanged: layout),
+  lookup 209 and set 688 unchanged. No benchmark: nothing on a merge, a read or a lookup
+  changed.
+- **A limit.** A rule finds a field by its shape's tag, `(@at ...)` path or `(@keyed)`
+  place, as the note says. A shape reached only as another field's type (`(boss boss_def)`,
+  checked as `boss_def` though tagged `boss`) is checked by the shape walk but governs no
+  merge. The merge rules come from the forms alone, and following field types would need
+  the shape library's resolution; left until a host asks.

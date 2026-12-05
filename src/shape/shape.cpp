@@ -33,7 +33,7 @@ struct Names {
         note{"@note"}, optional{"@optional"}, list{"list"}, any_tag{"*"}, keyed{"@keyed"},
         one_of{"@one_of"}, key_of{"key_of"}, rule{"@rule"}, warn{"@warn"}, view{"@view"},
         cxx{"@cxx"}, cxx_name{"@cxx_name"}, renamed_from{"@renamed_from"}, no{"no"}, asset{"asset"},
-        by_id{"by_id"};
+        by_id{"by_id"}, whole{"@whole"};
 };
 const Names& names() {
     static const Names n;
@@ -310,6 +310,10 @@ bool read_field(const Array& a, Field& f, Vec<Error>& errors) {
             f.note = v.size() == 1 ? v[0].try_str().value_or("") : "";
         } else if (*tag == n.optional) {
             f.optional = true;
+        } else if (*tag == n.whole) {
+            if (!v.empty())
+                return bad("field " + quoted(f.name) + " is (@whole), which takes nothing");
+            f.whole = true;
         } else if (*tag == n.view) {
             const auto flag = view_flag(v);
             if (!flag) return bad("field " + quoted(f.name) + " is (@view) or (@view no)");
@@ -369,14 +373,15 @@ bool read_field(const Array& a, Field& f, Vec<Error>& errors) {
 
 namespace {
 // Whether `next`, a field declared again, loosens `held`: another type, a range or a list's
-// count widened or dropped, a required field made optional (D145), or a symbol added to its
-// (@one_of ...).
+// count widened or dropped, a required field made optional (D145), a symbol added to its
+// (@one_of ...), or (@whole) added: how the layers above merge it is the harder pack's (D330).
 bool loosens(const Field& held, const Field& next) noexcept {
     if (next.type != held.type || next.element != held.element || next.shape != held.shape ||
         next.asset != held.asset ||
         !std::equal(next.table.begin(), next.table.end(), held.table.begin(), held.table.end()))
         return true;
     if (next.optional && !held.optional) return true;
+    if (next.whole != held.whole) return true;
     // A view's layout is the harder pack's: a softer one may not leave a field out, change
     // its C++ type, or rename its member.
     if (next.view != held.view || next.cxx != held.cxx || next.cxx_name != held.cxx_name)

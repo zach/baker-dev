@@ -22,6 +22,15 @@
 // field may list the symbols it allows, (button symbol (@one_of light heavy kick special)). A curve
 // field's values are a curve (<baker/curve.hpp>), and its (@range lo hi) holds every point's y.
 //
+// A field marked (@whole) is one value to the layers, whatever its type: a layer that writes
+// it replaces it, nested lists and all, where a tagged list would otherwise merge key by key.
+// An expression written as data, (when (all a (not b))), is such a field:
+//
+//   #shape (trigger (@at quests * triggers) (@keyed) (when any (@whole)))
+//
+// A declaration governs the merges of the layers above the one that declares it, and
+// scratch, never the merge of its own layer or those below (D330).
+//
 // A shape marked (@view) generates a C++ view, a struct read from its records
 // (D269, D277): a field marked (@view no) stays out of the struct, an
 // `any` field must be; (@cxx int64) picks the member's C++ type from a closed list, and
@@ -69,6 +78,9 @@ struct Field {
     bool ranged = false;
     // For a view (D277): whether the field is in the struct ((@view no) leaves it out).
     bool view = true;
+    // (@whole): the field is one value to the layers (D330). A layer that writes it replaces
+    // it, values and tagged children alike, instead of merging into it key by key.
+    bool whole = false;
     // How many values a List holds: (list T N) exactly N, (list T N M) N to M; any number
     // when not declared.
     uint32_t min_count = 0, max_count = UINT32_MAX;
