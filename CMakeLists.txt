@@ -151,6 +151,7 @@ add_library(baker_data
   src/data/error.cpp
   src/data/lookup.cpp
   src/data/merge.cpp
+  src/data/whole.cpp
   src/data/node.cpp
   src/data/list_dir.cpp
   src/data/parse.cpp

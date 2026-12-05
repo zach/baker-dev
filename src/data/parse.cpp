@@ -8,6 +8,7 @@
 #include "merge.hpp"
 #include "session.hpp"
 #include "text.hpp"
+#include "whole.hpp"
 
 #include <baker/path.hpp>
 
@@ -148,6 +149,7 @@ struct LoadSession::State {
         packs = o.packs;
         origins = o.origins;
         shapes = o.shapes;
+        whole = o.whole;
         definitions = o.definitions;
         flags = o.flags;
         sections = o.sections;
@@ -179,11 +181,14 @@ struct LoadSession::State {
     Stamper stamper;  // none: a reload's scan reads every file (D314)
     Vec<Str> include_dirs;
     Vec<Node> autorun;
-    Vec<Str> required;                 // the files #require has read, normalized (spec §1)
-    Vec<Symbol> pack_levels;           // hardest first
-    Vec<Pack> packs;                   // in the order they were read
-    Vec<Origin> origins;               // files that declared one, in the order read
-    Vec<ShapeDecl> shapes;             // #shape declarations, in the order read
+    Vec<Str> required;        // the files #require has read, normalized (spec §1)
+    Vec<Symbol> pack_levels;  // hardest first
+    Vec<Pack> packs;          // in the order they were read
+    Vec<Origin> origins;      // files that declared one, in the order read
+    Vec<ShapeDecl> shapes;    // #shape declarations, in the order read
+    // The merge rules `shapes` make, (@whole) fields (D330): null when none; shared by the
+    // sessions copied from this one, and replaced, never changed, when a form changes them.
+    Rc<detail::WholeRules> whole;
     Vec<Definition> definitions;       // macro definitions, in the order read
     Vec<ActiveDefine> flags;           // the flags that stand, in the order made
     Vec<ConditionalSection> sections;  // the #ifdef branches the reads took
@@ -1696,12 +1701,22 @@ std::span<const ShapeDecl> SessionAccess::new_shapes(const LoadSession& s) noexc
     return {d.data() + std::min(s.st_->shapes_from, d.size()), d.data() + d.size()};
 }
 void SessionAccess::add_shape(LoadSession& s, ShapeDecl shape) {
-    for (ShapeDecl& d : s.st_->shapes)
-        if (d.file == shape.file && d.line == shape.line && d.form->tag() == shape.form->tag()) {
-            d = std::move(shape);
-            return;
-        }
-    s.st_->shapes.push_back(std::move(shape));
+    LoadSession::State& st = *s.st_;
+    // Whether the form changes the merge rules: one pass over its fields (D330).
+    const bool rules = touches_rules(*shape.form, st.whole.get());
+    const auto same = std::find_if(st.shapes.begin(), st.shapes.end(), [&](const ShapeDecl& d) {
+        return d.file == shape.file && d.line == shape.line && d.form->tag() == shape.form->tag();
+    });
+    const bool replaced = same != st.shapes.end();
+    if (replaced)
+        *same = std::move(shape);
+    else
+        st.shapes.push_back(std::move(shape));
+    if (rules || (replaced && st.whole))
+        st.whole = build_whole_rules({st.shapes.data(), st.shapes.size()}, s, *st.alloc);
+}
+const WholeRules* SessionAccess::whole_rules(const LoadSession& s) noexcept {
+    return s.st_->whole.get();
 }
 void SessionAccess::set_macro_pack(LoadSession& s, Symbol macro, Symbol file) {
     const auto& packs = s.st_->packs;

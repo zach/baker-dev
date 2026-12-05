@@ -12,6 +12,8 @@
 
 namespace baker::detail {
 
+struct WholeRules;
+
 // A file a recorded load read, or looked for and did not find (size -1).
 struct CacheFile {
     Str path;
@@ -106,6 +108,9 @@ struct SessionAccess {
     // cache's replay records (a file read again replaces its own).
     [[nodiscard]] static std::span<const ShapeDecl> new_shapes(const LoadSession& s) noexcept;
     static void add_shape(LoadSession& s, ShapeDecl shape);
+    // The merge rules the session's #shape forms make (D330), which add_shape keeps: null
+    // when no field is (@whole).
+    [[nodiscard]] static const WholeRules* whole_rules(const LoadSession& s) noexcept;
 };
 
 }  // namespace baker::detail

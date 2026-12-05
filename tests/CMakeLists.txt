@@ -144,11 +144,18 @@ if(TARGET baker::host)
 endif()
 
 if(BAKER_BUILD_SHAPE)
-  add_executable(baker_shape_tests shape/test_shape.cpp)
+  add_executable(baker_shape_tests shape/test_shape.cpp shape/test_whole.cpp)
   target_link_libraries(baker_shape_tests PRIVATE baker::shape baker_doctest_main
                         baker_alloc_counter)
   target_compile_definitions(baker_shape_tests PRIVATE BAKER_SHAPE_DIR="${PROJECT_SOURCE_DIR}/tests/shape"
+                             BAKER_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
                              BAKER_TEST_SCRIPT=$<BOOL:${BAKER_BUILD_SCRIPT}>)
+  # White-box: the merge rules a session reads (D330) are internal to baker::data.
+  target_include_directories(baker_shape_tests PRIVATE ${PROJECT_SOURCE_DIR}/src support)
+  if(BAKER_USE_EASTL)
+    target_compile_definitions(baker_shape_tests PRIVATE BAKER_USE_EASTL=1)
+    target_link_libraries(baker_shape_tests PRIVATE EASTL)
+  endif()
   add_test(NAME baker_shape_tests COMMAND baker_shape_tests)
 endif()
 
