@@ -990,6 +990,43 @@ and value, not by file, layout or comments; the encoding is fixed and documented
 `array.hpp`. It finds a difference and is no defence against tampering: it is not a
 cryptographic hash.
 
+### Same inputs, same results
+
+Agreeing on the data is half of it; the other half is that evaluating it gives the same
+results. On the same build, everything Baker computes is a function of its inputs alone: the
+data and its layers, the script, the arguments, the functions you bind and the `dt` you tick.
+Parsing, merging, reads, script calls, objects and messages, tasks, the text of every value
+and the tools' JSON (timestamps aside, below) do not depend on addresses, on the allocator, on
+which thread runs them, on the order names were interned in, or on the clock. Baker's test suite checks this by
+running one corpus under two allocators, on two threads, in two processes that intern names
+in different orders, and comparing the output byte for byte (D326).
+
+- **No built-in reads a clock or a random source.** Script's built-ins are control,
+  arithmetic, comparison and logic. A task waits on the `dt` you pass to `tick`. Clocks are
+  read only for metadata, never for a value: the Config's time source stamps the change
+  log and the journal (`time_ns`, `{config.journal}`) and times reloads (`{config.loop}`),
+  and a Context's times its call statistics. Set either with `set_time_source` to a fixed
+  clock when a replay compares those too. In the host kit, the console's `budget_ns` decides
+  how many requests one poll answers, not what the answers are, and `format
+  --baker-mint-ids`, which writes new IDs into data files, is the only user of a random
+  source.
+- **What is yours.** The functions you bind, and what they read (a native that reads a
+  clock or a random generator breaks it; bind a seeded one instead), the `dt` you tick, and
+  the step hook if it checks the time. The floating-point environment of the thread is
+  yours too: Baker assumes round-to-nearest with subnormals kept, so a thread that sets
+  flush-to-zero gets other results near zero.
+- **Across platforms.** Baker's own arithmetic is IEEE addition, subtraction,
+  multiplication and division (curves add an exact `fmod`), built without fused
+  multiply-adds and with no math library calls, and numbers print as the shortest text
+  that reads back exactly, the same on every platform and locale (every NaN as `nan`). So
+  the same data and script give the same values on every 64-bit platform Baker supports.
+  What can differ is what Baker does not compute: natives that call `sin` or `pow` get each
+  platform's math library, and the depth at which a script runs out of its stack budget
+  depends on each build's frame sizes.
+- **Names.** A `Symbol`'s identity and `index()` follow this process's interning, so
+  nothing Baker writes or orders depends on them, and a host that sends names writes their
+  hashes ([Stable IDs for names](#stable-ids-for-names)).
+
 ## Stable IDs for names
 
 A `Symbol` is a name's text and its identity in this process: comparing two is comparing

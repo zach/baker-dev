@@ -12083,3 +12083,106 @@ The copies stay; the second checksum goes.
 
 - **Tests.** The image tests in `test_table.cpp` pass unchanged, the damaged image among
   them.
+
+## D326. Evaluation is a function of its inputs, and a test holds it to that
+
+*From a host's requirement: lockstep multiplayer, replays, deterministic simulation for tests,
+and results cached by content hash need evaluation to depend on the data, the script, the
+arguments and the bound functions alone, on the same build.* Baker already said the digest
+was the same everywhere (D250) and that the library had no random source (D284); it did not
+say evaluation was a function of its inputs. An audit found that it is, with one formatting
+difference across platforms, fixed here. The rest is a test and a cookbook section ("Same
+inputs, same results").
+
+- **The audit.** Every way parsing, merging, reads, script, objects and messages, tasks,
+  printing and the tools' output could depend on something else:
+  - *Pointer-keyed tables.* `HashMap<const Array*, ...>` in `shape.cpp` (656, 1084, 1085,
+    1109), `repeats.cpp` (43, 44, 127) and `parse.cpp` (1811), and the open-addressed
+    pointer probes in `source_map.cpp` (32), `cache.cpp` (185) and the curve cache's slots
+    (`curve.cpp` 245), are only looked up, never iterated. Holds.
+  - *Sorts by address.* `parse.cpp` 680 groups a file's rows by tag pointer, then joins them
+    in written order; `config.cpp` 818 (scratch as one pass, D317) and `tweak_index.cpp` 90
+    group paths by symbol pointer, then place keys by first appearance (`config.cpp` 859)
+    and bind in registration order (`tweak_index.cpp` 48); `object.cpp` 49 sorts a type's
+    methods by symbol pointer for binary search, and the reference re-sorts them by name
+    (`reference.cpp` 291, 459). `config_check.cpp` 40, `config_write.cpp` 280 and
+    `config.cpp` 2110 sort pointers to find duplicates or members. Holds: the order is
+    internal.
+  - *Hashes of addresses.* `repeats.cpp` 28 hashes a symbol by address, so the repetition
+    groups iterate in an address-dependent order; classes of equal size cannot nest (an
+    enclosing occurrence is larger), so `covered` decides the same, and the report is sorted
+    by its data (146). `config_check.cpp` 531 and 540 hash a tree pointer and symbol
+    pointers into a check's stamp, compared only in the same process. Holds.
+  - *The symbol table.* Nothing iterates it. Its per-process seed (D312, `symbol.cpp` 107)
+    moves only probe positions. `Symbol::index()` (intern order) indexes the Context's
+    function, global, class and handler tables (`context.cpp` 196, 224, 496; `object.cpp`
+    233, 614, 636) and a cache writer's dense map (`cache.cpp` 361), whose names are listed in
+    traversal order and then by hash (222); no output carries an index. Hash maps keyed by
+    `Symbol` hash its fixed `symbol_hash`. Holds.
+  - *Clocks.* `steady_now` (`clock.cpp`) is the default time source of a Config (change log,
+    journal and transaction `time_ns`, reload telemetry: `config.cpp` 138–414,
+    `config_loop.cpp` 76, `{config.journal}`, `{config.loop}`, the changes JSON) and of a
+    Context (call statistics, `context.cpp` 330). Both are metadata, never a value, and
+    `set_time_source` replaces them. The symbol table's seed reads the clock (above). Tasks
+    take `tick(dt)` from the host and read no clock (`task.cpp` 286). The host kit's console
+    budget (`console.cpp` 104) decides how many requests a poll answers, not the answers;
+    `Live` stamps reloads with the file clock (`live.cpp` 127). Holds.
+  - *Randomness.* None in the library. The host kit's `mint_id` (`commands.cpp` 1060) uses
+    `std::random_device` for `format --baker-mint-ids`, an authoring command that writes IDs
+    into files (D284). Listed in the cookbook.
+  - *Threads.* The thread-locals (`context.cpp` 17, `symbol.cpp` 35–36, `rules.cpp` 15,
+    `commands.cpp` 35) hold the current Context, an intern site for collision reports and
+    tool state, none a result. Atomics: reference counts, the symbol table's publication, the
+    curve cache's slots (a race to bake gives the same bits, D323), and process-wide ids for
+    tweak indexes (`tweak_index.cpp` 34), compared only for identity. Holds.
+  - *Allocation.* Nothing orders by address beyond the above, and the depth budget counts
+    stack bytes relative to the outermost call (`context.cpp` 286), the same on any thread of
+    one build. The curve cache keeps at most 64 copies, and which curves get one depends on
+    slot collisions, so on addresses, but a copy and the nodes sample to the same bits (D323's
+    golden-bits test). Holds.
+  - *Floating point.* Script's arithmetic is the IEEE operations (`builtins.cpp`); curves add
+    `fmod`, which is exact; there is no transcendental call anywhere in `src/`. Contraction
+    is off (`CMakeLists.txt` 59, `/fp:precise`, D250). Text is parsed by fast_float on every
+    platform and printed by `std::to_chars`, or the byte-identical fallback; the `%g` and
+    `%e` paths map the locale's decimal point (`text.cpp` 148, 223). `float_to_decimal_double`
+    takes `floor(log10(x))` and corrects it by one either way (`text.cpp` 400), so a libm
+    that rounds `log10` differently gives the same result. The one difference found:
+  - **A break across platforms, fixed.** `std::to_chars` writes a NaN's sign, and `0.0 / 0.0`
+    makes a NaN with the sign set on x86 and clear on ARM, so `{/ 0.0 0.0}` printed `-nan`
+    on one and `nan` on the other, and the Apple fallback printed `nan` everywhere, as
+    `text.hpp` said it would. `format_double` now writes every NaN as `nan` (`text.cpp`),
+    as the digest already counts every NaN as one value. It is not a break on one build.
+- **What is the host's.** Bound natives and what they read, the `dt` ticked, the step hook,
+  and the thread's floating-point environment (round to nearest, subnormals kept: a worker
+  that sets flush-to-zero gets other results near zero). Across platforms, natives' math
+  library calls, and the depth at which the stack budget stops a script (frame sizes differ
+  by build).
+- **The test,** `tests/determinism/determinism.cpp`, registered as `baker_determinism` (a
+  CMake script, `check_determinism.cmake`, runs it twice and compares the files). The corpus:
+  two text layers with macros, a define, `#autorun`, commands read as values through
+  `Context::Scope`, a curve, `#append` and `#drop`, records repeated three times and a call
+  nobody wrote; the merged tree written, both digests, typed reads; about sixty script forms
+  (int wrap, float printing at the edges: 0.1 + 0.2, inf, NaN, the smallest subnormal, a
+  native `float` result; strings, symbols, arrays, a recursive `{func}`, infix, a script
+  class with properties, `{new}`, `{delete}` and a reused handle, a bound type's typed
+  messages and a script handler over one, `{config.get}`, `{config.explain}`,
+  `{curve.sample}`, errors) and two `eval_request` replies; script and C++ tasks ticked by
+  fixed steps, some not exact in binary (1/3, 0.1); then `check()`'s JSON, the repetition
+  report and the reference JSON. A run is 37,044 bytes of text and takes 9 ms in release
+  (the whole ctest entry, two processes, 0.04–0.26 s; 1.2 s under ASan). On this machine the
+  debug and release transcripts are byte for byte the same too, which is not promised.
+  - *Two allocators, two threads.* Each process runs the corpus twice, once with the default
+    allocator and once with a scrambling one (allocations from the top of 8 MB blocks
+    downward, each after a padding of 16 to 384 bytes from a fixed xorshift, never reused),
+    one pass on the main thread and the other on a thread started for it, and fails unless
+    the two transcripts are equal.
+  - *Two processes.* `plain` keeps the library's default allocator and runs the main thread
+    first. `scrambled` installs the scrambling allocator as the default too (symbols, curve
+    copies, everything without an owner), interns a thousand unrelated names and then every
+    word of the corpus backwards before anything runs, and runs the worker first. The CMake
+    script compares the two files: every address, every name's intern index and address
+    order, the symbol table's seed and the thread order differ between them.
+  - Shipping, EASTL, plain reference counts and the sanitizers run it as they run every
+    test; the data-only build has no script and builds no test.
+- **Not changed.** The repetition finder's address hash and the other internal orders above
+  stay: changing them would change nothing a caller sees.

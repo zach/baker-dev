@@ -156,6 +156,15 @@ if(BAKER_BUILD_SCRIPT)
   target_include_directories(baker_alloc_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shape/views)
   target_link_libraries(baker_alloc_tests PRIVATE baker::tools baker_doctest baker_alloc_counter)
   add_test(NAME baker_alloc_tests COMMAND baker_alloc_tests)
+
+  # Evaluation is a function of its inputs (D326): a corpus under two allocators, on two
+  # threads, in two processes that intern names in different orders, byte for byte.
+  add_executable(baker_determinism determinism/determinism.cpp)
+  target_link_libraries(baker_determinism PRIVATE baker::tools)
+  add_test(NAME baker_determinism COMMAND ${CMAKE_COMMAND}
+    -DEXE=$<TARGET_FILE:baker_determinism>
+    -DOUT=${CMAKE_CURRENT_BINARY_DIR}
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/determinism/check_determinism.cmake)
 endif()
 
 # Spec §7: a Tweak<float> read is a single load. Checked in the generated assembly with
