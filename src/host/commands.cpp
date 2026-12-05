@@ -512,6 +512,43 @@ int reference(const CommandLine& line, const CommandHooks& hooks) {
     return 0;
 }
 
+// messages NAME [--baker-json] (D329): what handles the message NAME and what sends it: the
+// classes and types (the loaded game's, after #autorun), the C++ senders the game declared,
+// and the script sites check finds in the data, the project's scenarios and objectives, and
+// the game's extra files. Text, or baker.message/1 JSON.
+int messages(const CommandLine& line, const CommandHooks& hooks) {
+    if (line.rest.size() != 1) {
+        err("messages takes NAME, one message's name: messages damage\n");
+        return kCommandError;
+    }
+    const Symbol name(line.rest[0]);
+    Loaded l(hooks);
+    if (!load(l, line)) return kCommandError;
+    const Config& cfg = l.live.config();
+    auto unreadable = [](const Error& e) {
+        err("messages: " + Str(describe(e)) + "\n");
+        return kCommandError;
+    };
+    sim::Book book;
+    if (auto r = read_book(l, book); !r) return unreadable(r.error());
+    List<Ref<Array>> trees;
+    if (hooks.extra_trees) {
+        auto t = hooks.extra_trees(cfg);
+        if (!t) return unreadable(t.error());
+        trees = std::move(*t);
+    }
+    Vec<const Array*> extra;
+    for (const Ref<Array>& t : book.trees) extra.push_back(t.get());
+    for (const Ref<Array>& t : trees) extra.push_back(t.get());
+    CheckReport report;
+    check(cfg, l.ctx, report, {}, std::span<const Array* const>(extra.data(), extra.size()));
+    if (line.json)
+        tools::write_message_json(l.ctx, name, report, stdout_sink());
+    else
+        tools::message_report(l.ctx, name, report, stdout_sink());
+    return 0;
+}
+
 int eval(const CommandLine& line, const CommandHooks& hooks) {
     if (line.commands.empty()) {
         err("eval needs a command: eval \"{...}\"\n");
@@ -1669,6 +1706,7 @@ namespace {
 int dispatch(const CommandLine& line, const CommandHooks& hooks) {
     if (line.command == "check") return check(line, hooks);
     if (line.command == "reference") return reference(line, hooks);
+    if (line.command == "messages") return messages(line, hooks);
     if (line.command == "assets") return assets(line, hooks);
     if (line.command == "bake") return bake(line, hooks);
     if (line.command == "eval") return eval(line, hooks);
@@ -1702,7 +1740,7 @@ int run_command(const CommandLine& line, const CommandHooks& hooks) {
 
 std::string_view command_help() noexcept {
     return "The kit's flags begin --baker-; any other flag is the game's.\n"
-           "  check [--baker-strict-views]   baker.check/1.5 JSON; exit 1 on an error, a load\n"
+           "  check [--baker-strict-views]   baker.check/1.6 JSON; exit 1 on an error, a load\n"
            "                                 problem, a shape error, a missing asset, or an\n"
            "                                 undefined function;\n"
            "                                 --baker-strict-views: a compiled view's drift too\n"
@@ -1712,6 +1750,8 @@ std::string_view command_help() noexcept {
            "                                 stack image, for a shipped build to open\n"
            "  reference [--baker-json]       the script vocabulary, as Markdown; --baker-json:\n"
            "                                 {reference, tweaks, shapes} as Baker's JSON\n"
+           "  messages NAME [--baker-json]   what handles the message NAME and what sends it;\n"
+           "                                 --baker-json: baker.message/1\n"
            "  diff [--baker-layer L] [--baker-rows]\n"
            "                                 what layer L (default agent) changes; --baker-rows:\n"
            "                                 as rows a layer file can hold\n"

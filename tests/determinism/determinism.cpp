@@ -213,6 +213,8 @@ struct Unit : baker::Object<Unit> {
         b.on<MoveMsg>(&Unit::on_move);
         b.property("hp", &Unit::hp);
         b.property("x", &Unit::x);
+        b.sends<MoveMsg>();
+        b.sends("taunt");
     }
 };
 
@@ -246,6 +248,8 @@ std::string run(const baker::Allocator& alloc) {
     const baker::Context::Scope scope(ctx);
     ctx.global("difficulty", baker::Node(int64_t{3}));
     ctx.add_type<Unit>();
+    ctx.add_message<HitMsg>("Damage dealt.");
+    ctx.sends("repair");
     Unit u1;
     if (!ctx.add(u1, "u1")) return "cannot add u1";
     if (!ctx.func("half", [](float v) { return v * 0.5f; })) return "cannot bind half";

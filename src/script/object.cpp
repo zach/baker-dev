@@ -133,6 +133,14 @@ void inherit(TypeRecord& r, const TypeRecord& b) {
         if (std::none_of(r.properties.begin(), r.properties.end(),
                          [&](const PropertyEntry& x) { return x.name == p.name; }))
             r.properties.push_back(p);
+    for (const SentMessage& m : b.sends) add_sends(r, m.name, m.type, m.fields);
+}
+
+void add_sends(TypeRecord& r, Symbol name, std::string_view message_type,
+               std::span<const ParamInfo> fields) {
+    for (SentMessage& m : r.sends)
+        if (m.name == name && (m.type == message_type || message_type.empty())) return;
+    r.sends.push_back(SentMessage{name, message_type, fields});
 }
 
 void set_create(TypeRecord& r, CreateObject create, DestroyObject destroy) {
@@ -280,6 +288,55 @@ const detail::TypeRecord* Context::Impl::type_named(Symbol name) const noexcept 
     for (const detail::TypeRecord* t : types)
         if (t->symbol == name) return t;
     return nullptr;
+}
+
+Vec<MessageInfo> Context::Impl::message_list() const {
+    Vec<MessageInfo> out(alloc);
+    auto add = [&](Symbol name, std::string_view type, std::span<const detail::ParamInfo> fields,
+                   std::string_view doc) {
+        for (MessageInfo& m : out)
+            if (m.name == name && m.type == type) {
+                if (!doc.empty()) m.doc = doc;
+                return;
+            }
+        out.push_back(MessageInfo{name, type, fields, doc});
+    };
+    for (const MessageRecord& m : messages) add(m.name, m.type, m.fields, m.doc.view());
+    for (const detail::TypeRecord* t : types) {
+        for (const detail::MethodEntry& m : t->methods)
+            if (!m.message.empty() && !m.overloads.empty())
+                add(m.name, m.message, m.overloads[0].params, {});
+        for (const detail::SentMessage& m : t->sends) add(m.name, m.type, m.fields, {});
+    }
+    for (const Symbol n : host_sends) add(n, {}, {}, {});
+    // A name sent untyped and also as a message type is the message type.
+    Vec<MessageInfo> listed(alloc);
+    for (const MessageInfo& m : out)
+        if (!m.type.empty() || std::none_of(out.begin(), out.end(), [&](const MessageInfo& o) {
+                return o.name == m.name && !o.type.empty();
+            }))
+            listed.push_back(m);
+    std::sort(listed.begin(), listed.end(), [](const MessageInfo& a, const MessageInfo& b) {
+        if (const int c = a.name.str().compare(b.name.str()); c != 0) return c < 0;
+        return a.type < b.type;
+    });
+    return listed;
+}
+
+bool Context::Impl::lists(Symbol cls, Symbol name) const {
+    auto own = [&](Symbol c) {
+        if (const ScriptClass* sc = script_class(c))
+            if (std::find(sc->handles.begin(), sc->handles.end(), name) != sc->handles.end())
+                return true;
+        return false;
+    };
+    if (own(cls)) return true;
+    const detail::TypeRecord* t = type_named(cls);
+    if (!t) return false;
+    // Methods are copied down from bases, so a base's typed handler is the type's too.
+    if (const detail::MethodEntry* m = t->method(name); m && !m->message.empty()) return true;
+    return std::any_of(t->bases.begin(), t->bases.end(),
+                       [&](const detail::TypeRecord* b) { return own(b->symbol); });
 }
 
 Str Context::Impl::class_name(const Slot& s) const {
@@ -530,6 +587,22 @@ Node Context::object(Symbol name) const noexcept {
 void Context::add_type(const detail::TypeRecord& type) {
     if (std::find(impl_->types.begin(), impl_->types.end(), &type) == impl_->types.end())
         impl_->types.push_back(&type);
+}
+
+void Context::add_message_record(Symbol name, std::string_view type,
+                                 std::span<const detail::ParamInfo> fields, std::string_view doc) {
+    for (Impl::MessageRecord& m : impl_->messages)
+        if (m.name == name && m.type == type) {
+            m.doc = doc;
+            return;
+        }
+    impl_->messages.push_back(Impl::MessageRecord{name, type, fields, Str(doc)});
+}
+
+void Context::sends(Symbol name) {
+    if (std::find(impl_->host_sends.begin(), impl_->host_sends.end(), name) ==
+        impl_->host_sends.end())
+        impl_->host_sends.push_back(name);
 }
 
 Expected<Node> Context::call(const Node& object, Symbol method, std::span<const Node> args) {

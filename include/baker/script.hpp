@@ -719,6 +719,19 @@ struct CheckReport {
     List<Repeat> repeats;  // subtrees repeated across the trees of one call (repeats.hpp)
     // Informational, never an error: each pack that declares fewer than two owners (D94).
     List<Error> findings;
+    // Every command the trees send to an object, {object name ...}, by the name sent: the
+    // object named, made by {new}, a variable, $this, or a command's result. `by` is the
+    // class whose handler holds the command, or the function, or empty at a file's top.
+    struct SendSite {
+        Symbol file;
+        int32_t line = 0;
+        Symbol by;
+    };
+    struct Send {
+        Symbol name;
+        List<SendSite> sites;
+    };
+    List<Send> sends;  // in order of first appearance
     // Filled by the host, not by check: what loading the data reported (a file that did not
     // parse, an #autorun command that failed), and its shape check (baker::shape, which this
     // library does not depend on). A shape warning is a field no shape declares.
@@ -922,6 +935,16 @@ public:
     // Makes T known before any T is added: for {class T ...}, {new T}, and the reference.
     template <class T>
     void add_type();
+    // The message registry: what C++ sends, for check and the reference. Registration only:
+    // sending a message never reads it. add_message<M> registers message type M (object.hpp):
+    // its name, its fields' types, `doc`, and that C++ sends it. Each typed handler (on<M>)
+    // of a type this Context knows registers M too, and so does a type's Binder::sends.
+    // Registering M again replaces its doc. A shipping build keeps no doc (D268).
+    template <class M>
+    void add_message(std::string_view doc = {});
+    // Declares that the host sends `name` from C++ without a message type: its own loop's
+    // `call(object, "tick")`.
+    void sends(Symbol name);
     // Sends {object method args...}: script handlers, then native methods, then the
     // methods every object has (object.hpp). With up to 8 arguments, a message's most
     // fields, the command comes from the Context's own, reused once warm; with more, each
@@ -1016,6 +1039,8 @@ private:
     // func(), out of line: everything a binding does but describe itself (D255).
     [[nodiscard]] Expected<FuncRef> add_native(Symbol name, const detail::NativeDesc& native);
     void add_type(const detail::TypeRecord& type);
+    void add_message_record(Symbol name, std::string_view type,
+                            std::span<const detail::ParamInfo> fields, std::string_view doc);
     [[nodiscard]] Error resolve_error(const Node& object, std::string_view type) const;
 
     Impl* impl_;
