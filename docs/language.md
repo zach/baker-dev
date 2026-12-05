@@ -37,6 +37,7 @@ are in the [cookbook](cookbook.md).
   - [Field metadata](#field-metadata)
   - [What a shape governs: `@at`](#what-a-shape-governs-at)
   - [Keyed children: `@keyed`](#keyed-children-keyed)
+  - [A field that is one value: `@whole`](#a-field-that-is-one-value-whole)
   - [A shape that governs nothing](#a-shape-that-governs-nothing)
   - [Keys of a table: `key_of`](#keys-of-a-table-key_of)
   - [Assets](#assets)
@@ -408,7 +409,9 @@ Two trees merge by tag, which is how a Config stacks layers and how `#merge` wor
 each tagged array of the upper tree, the array with the same tag below is merged into
 recursively; everything else (the values) replaces what was below. So
 `(width 3)` over `(width 2 (@range 0 10))` gives `(width 3 (@range 0 10))`: a layer changes
-a value without restating its metadata. A tag the lower tree lacks is added.
+a value without restating its metadata. A tag the lower tree lacks is added. A field a shape
+marks `(@whole)` is replaced instead
+([A field that is one value](#a-field-that-is-one-value-whole)).
 
 ### A list of records that repeats a tag
 
@@ -611,7 +614,8 @@ widen it.
 ### Field metadata
 
 A field takes the metadata `@range`, `@step`, `@kind`, `@desc`, `@note` (as a tweak's),
-`@optional`, `@renamed_from` ([Renamed fields](#renamed-fields-renamed_from)), and, for a
+`@optional`, `@renamed_from` ([Renamed fields](#renamed-fields-renamed_from)), `@whole`
+([A field that is one value](#a-field-that-is-one-value-whole)), and, for a
 shape that generates a C++ view ([Views and tables](#views-and-tables), below), `@view`,
 `@cxx` and `@cxx_name`. A field without `@optional` is required. A word without the `@` after
 a field's type, or a `@` word the grammar lacks, is an error. A shape may describe itself with
@@ -642,6 +646,47 @@ parent, and it governs every child there, whatever its tag (D108):
 Keyed data is what layers merge by name: a layer above can retune `heavy` alone. Data
 written `(boss (name dragon) ...)` is governed by name, but repeated tags do not merge
 one by one.
+
+### A field that is one value: `@whole`
+
+A layer merges a tagged list by tag, which is right for records and wrong for an expression
+written as data. Below `(when (all lit (not wet)))`, a layer writing `(when (any key))` would
+leave `(when (all lit (not wet)) (any key))`, both conditions. Mark the field `(@whole)` and
+a layer that writes it replaces it, nested lists and all:
+
+```dta
+#shape (reward_item (item symbol) (count int))
+#shape (trigger (@at quests * triggers) (@keyed)
+   (when any (@whole))
+   (reward (list reward_item) (@whole)))
+(quests (q1 (triggers (t1 (when (all lit (not wet)))
+                          (reward (reward_item (item gold) (count 5)))))))
+```
+
+A layer above that writes `(when (any key))` for `t1` gives `(when (any key))`, and one that
+restates the rewards in a new order reads in that order, where a list of records that
+repeats a tag would fold into its first record
+([A list of records that repeats a tag](#a-list-of-records-that-repeats-a-tag)).
+
+- **Any type.** `(@whole)` takes no values and goes on any field: an `any` expression, a
+  typed list of records, checked element by element, or a plain value.
+- **Which layers it governs.** A declaration governs the merges of the layers above the one
+  that declares it, and scratch; never its own layer's or those below. A layer cannot change
+  how the layers below it merged, and a layer that declares the field and writes it in the
+  same file adds it whole, as any key new to the stack is.
+- **What still merges.** The field's metadata merges key by key, so `(@desc ...)` below
+  stays unless the layer gives its own. `(when #remove)` removes the field, and `#append`
+  and `#drop` change its top-level children, as for any list: `(reward #append (reward_item
+  (item gem) (count 1)))` adds a record. A verb deeper inside a whole field resolves against
+  nothing, as in a key new to the stack.
+- **Where.** The merge finds a whole field by its shape's tag, `(@at ...)` path or `(@keyed)`
+  place. A shape reached only as another field's type governs no merge.
+- **Packs.** A softer pack may not add `(@whole)` to a harder pack's field: that is a
+  warning, and the harder declaration stands. A field declared again without `(@whole)`
+  stays whole.
+- **Views.** A whole field of a viewed shape must be `(@view no)`.
+- A field undeclared, or declared without `(@whole)`, merges by tag as before. Script in
+  braces, `{...}`, is one value already.
 
 ### A shape that governs nothing
 
@@ -790,7 +835,7 @@ layout is written once, in the data, and the code never restates it (D269):
   `(@id ...)` in the shape's table, for looking a row up by its ID. A table without it
   carries no IDs.
 - **`(@view no)`** on a field keeps it out of the struct; the game reads it from the tree as
-  before. An `any` field must be marked so.
+  before. An `any` field, and a `(@whole)` field, must be marked so.
 - **`(@cxx T)`** picks a member's C++ type for an `int` (`int8` to `uint64`) or a `float`
   (`float`, `double`).
 - **`(@cxx_name N)`** names a member or the struct when the data's name is not a C++ name.

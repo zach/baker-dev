@@ -764,7 +764,7 @@ Expected<void> Config::Impl::reread(const ReadContext& io, Vec<LayerState>& ls, 
         LayerState l = ls[i];
         const auto before = fresh.empty() ? session_below(io, ls, from) : fresh.back().after;
         if (l.path.empty()) {
-            l.after = before;
+            l.after = overlay_session(before, l);
         } else {
             l.broken = false;
             if (auto r = read(io, l, *before, read_ns); !r) {
@@ -887,8 +887,8 @@ Ref<Array> Config::Impl::scratch_root() const {
     for (const ScratchEntry& e : scratch) {
         Ref<Array> nest = Array::make_copy(e.values->nodes());
         for (size_t i = e.path.size() - 1; i-- > 0;) nest = array(e.path[i].name, Node(nest));
-        overlay =
-            detail::merge(*overlay, *array(Node(nest)), MergePolicy::Overwrite, merge_scratch);
+        overlay = detail::merge_layer(*overlay, *array(Node(nest)), rules_below(layers.size()),
+                                      merge_scratch);
     }
     return overlay;
 }
@@ -997,16 +997,13 @@ void Config::Impl::put(Config& c, const Path& target, std::span<const Node> valu
 }
 
 Ref<Array> Config::Impl::merged() const {
-    Ref<Array> r = Array::make(0);
     merge_scratch.aliases = false;
     for (const LayerState& l : layers)
         merge_scratch.aliases = merge_scratch.aliases || (l.options.enabled && l.aliases);
-    for (const LayerState& l : layers)
-        if (l.options.enabled)
-            r = detail::merge(*r, *l.root, MergePolicy::Overwrite, merge_scratch);
+    Ref<Array> r = merged_below(layers.size());
     if (scratch_enabled)
         if (Ref<Array> s = scratch_root())
-            r = detail::merge(*r, *s, MergePolicy::Overwrite, merge_scratch);
+            r = detail::merge_layer(*r, *s, rules_below(layers.size()), merge_scratch);
     return r;
 }
 
@@ -1293,11 +1290,7 @@ Expected<void> Config::Impl::push_read(Config& c, LayerState&& layer, LayerOptio
     // the write-back code it reaches, stay out of a shipped game (D267).
     if constexpr (!kShipping) {
         if (!opts.policy && warn && layer.root->has_marker()) {
-            Ref<Array> stack = Array::make(0);
-            for (size_t i = 0; i < *at; ++i)
-                if (layers[i].options.enabled)
-                    stack = detail::merge(*stack, *layers[i].root, MergePolicy::Overwrite,
-                                          merge_scratch);
+            const Ref<Array> stack = merged_below(*at);
             Vec<Node> v(alloc);
             Vec<Error> found(alloc);
             for (const Leaf& leaf : leaves_of(*layer.root))
@@ -1472,7 +1465,7 @@ Expected<void> Config::set_defines(std::span<const std::string_view> names) {
         LayerState& l = fresh[i];
         const Rc<LoadSession> before = impl_->session_below(fresh, i);
         if (l.path.empty()) {  // an overlay reads nothing: its session is the one below
-            l.after = before;
+            l.after = impl_->overlay_session(before, l);
             continue;
         }
         const bool touched =
@@ -1678,7 +1671,10 @@ Expected<uint32_t> Config::push_image_layers(std::span<const ProjectLayer> layer
         const detail::ImageSection* s =
             section_named(detail::ImageSection::Kind::Layer, l.name.str());
         if (!s) break;
-        auto tree = detail::read_image_layer(s->bytes, l.name.str(), impl_->base);
+        // Replayed into a copy of the base: the #shape forms a section records are its
+        // layer's, which govern only the layers above it (D331).
+        LoadSession record = impl_->base;
+        auto tree = detail::read_image_layer(s->bytes, l.name.str(), record);
         if (!tree) {
             impl_->hold_tables = false;
             return Unexpected(std::move(tree).error());
@@ -1691,8 +1687,14 @@ Expected<uint32_t> Config::push_image_layers(std::span<const ProjectLayer> layer
         }
         // The section's record says whether the layer carries aliases or IDs (D286, D302):
         // the merge resolves by them only when some layer does.
-        if (const auto li = impl_->find_layer(l.name.str()))
-            impl_->layers[*li].aliases = detail::SessionAccess::aliases(impl_->base) > 0;
+        if (const auto li = impl_->find_layer(l.name.str())) {
+            LayerState& pushed = impl_->layers[*li];
+            pushed.aliases = detail::SessionAccess::aliases(record) > 0;
+            const auto shapes = record.shapes().subspan(
+                std::min(impl_->base.shapes().size(), record.shapes().size()));
+            pushed.shapes.assign(shapes.data(), shapes.data() + shapes.size());
+            pushed.after = impl_->overlay_session(impl_->session_below(impl_->layers, *li), pushed);
+        }
         ++taken;
     }
     impl_->hold_tables = false;

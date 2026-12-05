@@ -732,11 +732,7 @@ Expected<WriteReport> Config::write_back_to(const Path& path, std::string_view l
         return Unexpected(make_error(ErrorCode::NotFound, "no layer named '" + Str(layer) + "'"));
     if (!pin) return impl_->write_into(*this, *at, path, values, true);
     // The stack's value below the layer, which the row is written against (D251).
-    Ref<Array> below = Array::make(0);
-    for (size_t i = 0; i < *at; ++i)
-        if (impl_->layers[i].options.enabled)
-            below = detail::merge(*below, *impl_->layers[i].root, MergePolicy::Overwrite,
-                                  impl_->merge_scratch);
+    const Ref<Array> below = impl_->merged_below(*at);
     Vec<Node> was{Node(detail::was_tag())};
     Vec<Node> v;
     if (value_nodes(*below, path, v)) was.insert(was.end(), v.begin(), v.end());
@@ -765,11 +761,8 @@ Expected<WriteReport> Config::promote(std::string_view from, std::string_view to
         HashMap<Str, char> seen;
         collect_paths(*tree, 0, "", seen, leaves, impl_->alias_root());
         const size_t below = fi ? *fi : impl_->layers.size();
-        for (size_t i = 0; i < below; ++i)
-            if (impl_->layers[i].options.enabled)
-                upto = detail::merge(*upto, *impl_->layers[i].root, MergePolicy::Overwrite,
-                                     impl_->merge_scratch);
-        upto = detail::merge(*upto, *tree, MergePolicy::Overwrite, impl_->merge_scratch);
+        upto = detail::merge_layer(*impl_->merged_below(below), *tree, impl_->rules_below(below),
+                                   impl_->merge_scratch);
         for (Leaf& leaf : leaves)
             if (!value_nodes(*upto, Path(leaf.path), leaf.values))
                 leaf.values = leaf_values(*leaf.holder);

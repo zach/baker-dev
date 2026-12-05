@@ -197,6 +197,27 @@ int merge_n(std::string_view over, long n) {
     return 0;
 }
 
+// A Config's merge of its layers (D331): the table as a text layer, `shape` declared above
+// it in the same file, and `over` as a text layer above, toggled each time, so each op is one
+// merge of the stack, with the layer and without it in turn.
+int merge_stack_n(std::string_view shape, std::string_view over, long n) {
+    baker::Config cfg({.edit_mode = false, .tweaks = nullptr});
+    if (!cfg.push_layer_text("table", std::string(shape) + table_text()) ||
+        !cfg.push_layer_text("over", over))
+        return 2;
+    for (long i = 0; i < n; ++i) {
+        if (!cfg.set_layer_enabled("over", (i & 1) != 0)) return 2;
+        g_sink = static_cast<double>(cfg.root()->size());
+    }
+    return 0;
+}
+// The 400 items, each restating its list as (tags x y).
+std::string tags_text() {
+    std::string s = "(shop\n";
+    for (int i = 0; i < 2000; i += 5) s += "   (item" + std::to_string(i) + " (tags x y))\n";
+    return s + ")\n";
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -231,6 +252,14 @@ int main(int argc, char** argv) {
         return merge_n(overlay_text(true), n);
     } else if (which == "merge_append") {  // 400 lists of the table, each (tags #append d)
         return merge_n(append_text(), n);
+    } else if (which == "merge_stack") {  // a Config's merge of the 400 prices on the table
+        return merge_stack_n("", overlay_text(false), n);
+    } else if (which == "merge_ruled") {  // the same, with a (@whole) rule no row writes
+        return merge_stack_n("#shape (item (@at shop) (@keyed) (when any (@whole)))\n",
+                             overlay_text(false), n);
+    } else if (which == "merge_whole") {  // 400 lists restated, the field (@whole)
+        return merge_stack_n("#shape (item (@at shop) (@keyed) (tags any (@whole)))\n", tags_text(),
+                             n);
     } else if (which == "check") {  // Config::check_layer of the 400 prices on the table
         return check_n(overlay_text(false), n);
     } else if (which == "check_pinned") {  // the same, each row pinned (@was v)
@@ -298,7 +327,8 @@ int main(int argc, char** argv) {
     } else {
         std::fprintf(stderr,
                      "usage: baker_count CASE N; cases: parse lookup lookup_text set merge "
-                     "merge_pinned merge_append check check_pinned call overload%s message "
+                     "merge_pinned merge_append merge_stack merge_ruled merge_whole check "
+                     "check_pinned call overload%s message "
                      "message_loose handle_all script_check%s\n",
                      BAKER_COUNT_DECLARED ? " declared" : "", BAKER_COUNT_HOST ? " frame" : "");
         return 2;

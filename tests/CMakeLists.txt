@@ -40,6 +40,7 @@ add_executable(baker_data_tests
   data/test_view.cpp
   data/test_record_id.cpp
   data/test_layer_verbs.cpp
+  data/test_whole_merge.cpp
   data/test_declarations.cpp
   data/test_tweaks_json.cpp
   data/test_read_consistent.cpp

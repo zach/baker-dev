@@ -263,6 +263,7 @@ struct Basis {
     std::span<const Config::Validator* const> validators;
     detail::MergeScratch& scratch;
     const Allocator& alloc;
+    const detail::WholeRules* whole = nullptr;  // the merge rules in force below the candidate
 };
 
 // The layer's folds of a list of same-tagged records below it (D291), defined below.
@@ -438,7 +439,7 @@ LayerReport run_check(const Basis& b, std::string_view name, const Ref<Array>& c
     }
 
     // The validators, over the stack with the candidate on top.
-    const Ref<Array> merged = detail::merge(stack, tree, MergePolicy::Overwrite, b.scratch);
+    const Ref<Array> merged = detail::merge_layer(stack, tree, b.whole, b.scratch);
     Vec<Ref<Array>> layers(alloc);
     layers.assign(b.layers.data(), b.layers.data() + b.layers.size());
     layers.push_back(candidate);
@@ -483,17 +484,15 @@ LayerReport Config::Impl::check_candidate(const Config& c, std::string_view name
     Vec<const Validator*> all(alloc);
     for (const Check& v : validators) all.push_back(&v.fn);
     // Below the top, the stack is the layers under the candidate's place, merged anew.
-    Ref<Array> under = c.root();
-    if (below < layers.size()) {
-        under = Array::make(0);
-        for (size_t i = 0; i < below; ++i)
-            if (layers[i].options.enabled)
-                under =
-                    detail::merge(*under, *layers[i].root, MergePolicy::Overwrite, merge_scratch);
-    }
-    const Basis b{*under,  stack_layers(nullptr, below), {names.data(), names.size()},
-                  as_read, {all.data(), all.size()},     merge_scratch,
-                  alloc};
+    const Ref<Array> under = below < layers.size() ? merged_below(below) : c.root();
+    const Basis b{*under,
+                  stack_layers(nullptr, below),
+                  {names.data(), names.size()},
+                  as_read,
+                  {all.data(), all.size()},
+                  merge_scratch,
+                  alloc,
+                  rules_below(below)};
     return run_check(b, name, candidate, commands, session, policy, read_warnings);
 }
 
@@ -501,7 +500,7 @@ LayerReport Config::Impl::check_left_out(const Config& c, const Ref<Array>& cand
                                          const LoadSession& session,
                                          const LayerPolicy& policy) const {
     const Ref<Array> merged =
-        detail::merge(*c.root(), *candidate, MergePolicy::Overwrite, merge_scratch);
+        detail::merge_layer(*c.root(), *candidate, rules_below(layers.size()), merge_scratch);
     const ValidatorStack with{*merged, stack_layers(candidate), session, candidate.get()};
     Vec<Error> warnings(alloc);
     for (const Check& v : validators)
@@ -600,6 +599,7 @@ struct LayerChecker::State {
     Vec<Config::Validator> validators{alloc};  // the any_thread ones
     bool left_out = false;                     // and there were others
     bool aliases = false;                      // some layer has an (@aka ...) (D286)
+    Rc<detail::WholeRules> whole;              // the merge rules above the stack (D331)
     std::atomic<uint32_t> refs{1};
 };
 
@@ -633,10 +633,14 @@ auto on_state(const LayerChecker::State& st, F&& check) {
     scratch.aliases = st.aliases;
     Vec<const Config::Validator*> validators(st.alloc);
     for (const Config::Validator& v : st.validators) validators.push_back(&v);
-    const Basis b{
-        *st.root,   {st.layers.data(), st.layers.size()},   {st.names.data(), st.names.size()},
-        st.session, {validators.data(), validators.size()}, scratch,
-        st.alloc};
+    const Basis b{*st.root,
+                  {st.layers.data(), st.layers.size()},
+                  {st.names.data(), st.names.size()},
+                  st.session,
+                  {validators.data(), validators.size()},
+                  scratch,
+                  st.alloc,
+                  st.whole.get()};
     return check(b);
 }
 
@@ -690,6 +694,8 @@ LayerChecker Config::checker(const Allocator& allocator) const {
             st.names.emplace_back(l.name);
         }
     st.session = impl_->as_read;
+    st.whole =
+        detail::SessionAccess::shared_whole_rules(impl_->session_for_rules(impl_->layers.size()));
     st.session.allocator = &st.alloc;  // a candidate's tree is the checker's
     for (const Impl::Check& v : impl_->validators) {
         if (v.options.any_thread)

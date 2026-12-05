@@ -64,14 +64,11 @@ Expected<List<LayerEffectEntry>> layer_effect(const Config& cfg, std::string_vie
     Vec<LayerEffectEntry> out;
     if (!tree) return List<LayerEffectEntry>();
     // The stack without this layer.
-    Ref<Array> without = Array::make(0);
-    for (size_t i = 0; i < impl.layers.size(); ++i)
-        if (impl.layers[i].options.enabled && (!li || i != *li))
-            without = detail::merge(*without, *impl.layers[i].root, MergePolicy::Overwrite,
-                                    impl.merge_scratch);
+    Ref<Array> without = impl.merged_below(impl.layers.size(), li ? *li : SIZE_MAX);
     const Ref<Array> scratch = impl.scratch_enabled ? impl.scratch_root() : nullptr;
     if (!is_scratch && scratch)
-        without = detail::merge(*without, *scratch, MergePolicy::Overwrite, impl.merge_scratch);
+        without = detail::merge_layer(*without, *scratch, impl.rules_below(impl.layers.size()),
+                                      impl.merge_scratch);
 
     const Source in_scratch{scratch_name()};
     Vec<Node> below;
