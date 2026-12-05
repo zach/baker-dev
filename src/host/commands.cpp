@@ -497,7 +497,10 @@ int reference(const CommandLine& line, const CommandHooks& hooks) {
     // enabled layers declare.
     Str ref, tweaks, shapes = "null";
     tools::write_reference_json(l.ctx, detail::str_out(ref), &cfg.read_session());
-    baker::write_json(TweakRegistry::global(), detail::str_out(tweaks));
+    // The Config's own registry: a host may give each Config one. With none, no tweaks.
+    const TweakRegistry none;
+    const TweakRegistry* registry = cfg.tweak_registry();
+    baker::write_json(registry ? *registry : none, detail::str_out(tweaks));
 #if BAKER_HOST_SHAPE
     shape::Set set;
     shape::Report report;

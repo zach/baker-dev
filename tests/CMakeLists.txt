@@ -67,6 +67,7 @@ if(BAKER_BUILD_SCRIPT)
     script/test_debug.cpp
     script/test_eval.cpp
     script/test_fatal.cpp
+    script/test_many_configs.cpp
     script/test_messages.cpp
     script/test_object.cpp
     script/test_script_costs.cpp
@@ -80,7 +81,8 @@ if(BAKER_BUILD_SCRIPT)
                         baker_alloc_counter)
   target_compile_definitions(baker_script_tests PRIVATE
     BAKER_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
-    BAKER_CORPUS_DIR="${PROJECT_SOURCE_DIR}/tests/corpus")
+    BAKER_CORPUS_DIR="${PROJECT_SOURCE_DIR}/tests/corpus"
+    BAKER_TEST_SHAPE=$<BOOL:${BAKER_BUILD_SHAPE}>)  # many Configs check a shape (D327)
   add_test(NAME baker_script_tests COMMAND baker_script_tests)
 
   # baker::tools: the reference and the JSON a game writes for tools, the layer tools, the

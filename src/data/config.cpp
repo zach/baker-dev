@@ -1098,7 +1098,17 @@ Config::Config(ConfigOptions options, const Allocator& allocator)
     impl_->stack_image.assign(options.stack_image);
     impl_->options.stack_image = impl_->stack_image;
     if (TweakRegistry* reg = options.tweaks) {
-        reg->config_ = this;
+        // A registry is one live Config's: a second binding its tweaks would race with the
+        // first on another thread, and silently take them over on the same one (D327).
+        reg->lock();
+        const bool taken = reg->config_ != nullptr;
+        if (!taken) reg->config_ = this;
+        reg->unlock();
+        if (taken) {
+            impl_->options.tweaks = nullptr;
+            impl_->registry_refused = true;
+            return;
+        }
         ReloadRecord unused;
         uint64_t t = 0;
         impl_->commit(*this, unused, t);  // binds the registered tweaks (to nothing yet)
@@ -1106,8 +1116,11 @@ Config::Config(ConfigOptions options, const Allocator& allocator)
 }
 
 Config::~Config() {
-    if (TweakRegistry* reg = impl_->options.tweaks; reg && reg->config_ == this)
-        reg->config_ = nullptr;
+    if (TweakRegistry* reg = impl_->options.tweaks) {
+        reg->lock();
+        if (reg->config_ == this) reg->config_ = nullptr;
+        reg->unlock();
+    }
     const Allocator alloc = impl_->alloc;
     detail::destroy(alloc, impl_);
 }
@@ -1138,6 +1151,17 @@ void Config::set_writer(Writer writer) {
 
 void Config::set_warning_handler(Callback<void(const Error&)> handler) {
     impl_->warn = std::move(handler);
+    if (impl_->registry_refused && impl_->warn) impl_->warn(registry_refusal());
+}
+
+bool Config::tweaks_refused() const noexcept {
+    return impl_->registry_refused;
+}
+
+Error Config::registry_refusal() {
+    return refused(
+        "the tweak registry is bound to another live Config, so this one binds no "
+        "tweaks: give each Config its own registry (ConfigOptions::tweaks), or none");
 }
 
 std::span<const Ref<Array>> Config::Impl::stack_layers(const Ref<Array>& candidate,

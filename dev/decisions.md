@@ -12186,3 +12186,119 @@ inputs, same results").
     test; the data-only build has no script and builds no test.
 - **Not changed.** The repetition finder's address hash and the other internal orders above
   stay: changing them would change nothing a caller sees.
+
+## D327. Many Configs, one owner thread each: what they share, and the host's part
+
+*A requirement: a host runs many Configs and Contexts in one process, each created, changed
+and read on its own thread, concurrently, and sometimes several Contexts on one thread (batch
+simulation, a server hosting many sessions, a tool checking many projects at once). The
+cookbook's "Threads" covered one Config read from several threads.* The pattern already held;
+an audit, two small fixes outside the core, a test under ThreadSanitizer and a subsection of
+the cookbook answer it. No lock was added anywhere. (D326 is a sibling's determinism note.)
+
+- **The audit: process-wide state, and its verdict** for many owner threads.
+  - *The symbol table* (`src/data/symbol.cpp`, D197, D312): safe. The probe is lock-free over
+    an atomic table pointer and atomic slots; an insert takes the mutex, probes again, and
+    grows by publishing a new table whole and keeping the old one (a reader may still be
+    probing it). Entries are immutable once published. The collision handler is an atomic
+    pointer, called on the interning thread. The intern site and the new-symbol counter are
+    thread-locals, saved and restored around every use. A symbol's index follows interning
+    order, so with several threads it differs from run to run; it was never a promise across
+    runs (the hash is, `symbol_hash`), and the sibling determinism note is where an output
+    that depends on it would be. A load's
+    `max_new_symbols` counts names new to the process, which other workers' loads change.
+  - *Tweaks* (`src/data/tweak.cpp`, `config.cpp:1101`): safe if the host gives each Config
+    its own `TweakRegistry` (`ConfigOptions::tweaks`, which exists) or none. The default is
+    `TweakRegistry::global()`: two Configs on two threads with the default both write
+    `config_` and bind the same tweaks. ThreadSanitizer reports it at the constructor's
+    `reg->config_ = this`. The owner chose to refuse a second Config on a registry (below);
+    the default stays the global registry, so a game with one Config is unchanged. The
+    registry's spinlock guards registration and indexing, not reads.
+  - *Allocators* (`src/data/allocator.cpp`): safe if the host sets `set_default_allocator`
+    before any Baker call (it refuses afterwards; its test and the write are not one atomic
+    step, so a first use racing it is the host's to avoid) and the allocator it sets is
+    thread-safe: symbols, bound types' records, `Shared` boxes and solo trees come from it on
+    every thread. No allocator keeps counters; arenas are per load.
+  - *Global hooks*: the fatal handler, the fatal stack and the evaluator are atomic pointers
+    (`error.cpp:216`, `lookup.cpp:313`); every Context's constructor stores the same two
+    functions into the last two, which is benign. Safe; a handler runs on the failing thread.
+  - *Counters*: the Config generation and the TweakIndex ids are atomic `fetch_add`s
+    (`config.cpp:1093`, `tweak_index.cpp:34`). Safe.
+  - *Function-local statics*: the symbol arrays of `markers.hpp`, `shape.cpp`,
+    `config_check.cpp`, `script_tasks.cpp`, the tweak keys, the curve names, `symbol.hpp`'s
+    literal: initialized once under the language's guard, constant after. Safe. Bound types'
+    records (`Object<T>::record()`, `object.hpp:418`) are built once under the same guard and
+    only read after: a script class's handlers are kept in the Context, not the record; the
+    record's callables are `Shared`, whose count is atomic in every build. Safe. The shape
+    validator's `told` (`shape.cpp:1819`) is atomic.
+  - *Thread-locals*: the current Context (`context.cpp:17`), the tree a rule checks
+    (`rules.cpp:15`), the command output gatherer (`commands.cpp:35`): each set and restored
+    in a stack, so nested use on one thread is safe. Every call into a Context (`eval`,
+    `run`, and `call`, which messages and script tasks go through) makes it current until it
+    returns, so a native of one Context may call another's. Outside a call, a typed lookup of
+    a command value evaluates in the thread's first Context (as `script.hpp` documents); the
+    host names another with `Context::Scope`. Safe if a Context lives on one thread: one
+    made on thread X and destroyed on Y leaves X's fallback dangling, which only a change of
+    the fallback could cure, not made. Stack budgets count from each Context's outermost
+    call, so nested Contexts on one thread add theirs: the host's to keep under the stack.
+  - *Reference counts*: atomic by default. With `BAKER_ATOMIC_REFCOUNT` off they are plain,
+    and no process-wide object holds a tree (no static `Ref`, `Node` or array anywhere;
+    `#require`'s packs are per session; the curve cache is per load), so the pattern holds if
+    no tree crosses threads, which the cookbook states.
+  - *Per owner, not shared*: the curve cache (D323, in the load's arena), sessions, macros
+    and packs, the Scheduler, a Context's type table (`type_named`), the Watcher, Live and
+    the console. Files are shared only through the host: Configs on one `cache_dir`, or
+    writing back the same files, overwrite each other (`write_disk_file` truncates in place);
+    the cookbook says to give each its own directory or build the caches first.
+- **Fixed, both outside the core.**
+  - *The console's Winsock count* (`src/host/console.cpp`): consoles counted their users in
+    an atomic and started Winsock for the first; a second console on another thread could
+    listen between the first's count and its `WSAStartup`. Each console now starts and
+    stops Winsock itself, which counts its callers. Windows only.
+  - *A second Config on one registry* (`src/data/config.cpp`, the owner's choice): the
+    constructor takes the registry under its lock only if no live Config holds it. If one
+    does, the new Config binds no tweaks (`tweak_registry()` is null), `tweaks_refused()` is
+    true, and setting its warning handler reports `Config::registry_refusal()`, which names
+    the fix. The destructor releases the registry under the same lock, so a registry freed
+    by one Config binds the next. Before, a second Config on one thread silently took the
+    tweaks over from the first, and on two threads raced with it. No test or example in the
+    repository made two live Configs on one registry; `test_config.cpp` covers the refusal
+    and the release.
+  - *`reference --json`* (`src/host/commands.cpp`) wrote the global registry's tweaks, not
+    the Config's; it now writes `cfg.tweak_registry()`'s, and none when the Config has no
+    registry.
+- **The test** (`tests/script/test_many_configs.cpp`, in `baker_script_tests`, so every
+  configuration with script runs it, CI's ThreadSanitizer job among them). Eight threads,
+  twelve rounds each; each round makes an owner: a registry and three tweaks in it, a Config
+  bound to it with the shape validator, a Context, files served from memory by the session's
+  reader. It pushes two file layers that both `#require` one pack of macros (the second
+  `#require` splices nothing and its macro still expands), a `#shape`, an `#autorun`
+  function and a value that is a command; pushes a text layer and replaces its text; makes
+  a live edit (`if constexpr (!kShipping)`); pushes a value the shape warns about, to that
+  Config's handler alone; runs `#autorun`; calls the function; reads the command value
+  through a typed lookup; adds a bound type, gives it a script class handler, sends it a
+  message from C++ and from script; and ticks a task. Each round interns 40 names new to
+  the process, so the symbol table inserts and grows while the others probe. Results are
+  checked against the thread's key on the test's thread after the join. A second case puts
+  two owners on each of four threads, interleaved step by step: a native of the first
+  Context calls into the second (each current in turn), a typed lookup of the second's
+  command value evaluates in the first outside a Scope and in the second inside one, and
+  the two Schedulers tick alternately. The workers share nothing but process-wide state, so
+  the test holds with plain reference counts.
+- **ThreadSanitizer.** CI's `tsan` job (clang-18, `-DBAKER_SANITIZE=thread`) runs every
+  test binary. The container's clang-18 lacks its TSan runtime, so it was run locally with
+  GCC 13's: clean, five runs of the new cases and one of the whole script suite. A scratch
+  program with two threads making Configs with the default registry was reported at once,
+  so the test would see the race the rule avoids.
+- **Numbers** (release, 4 cores, one machine, three runs; ns per intern per thread):
+
+  | threads | existing names | new names |
+  |---:|---:|---:|
+  | 1 | 31 / 31 / 34 | 315 / 300 / 227 |
+  | 2 | 29 / 17 / 22 | 1,152 / 846 / 1,095 |
+  | 4 | 38 / 32 / 24 | 1,994 / 1,850 / 1,994 |
+
+  Finding a name scales: it takes no lock. A new name serializes on the table's lock, and
+  four threads inserting nothing but new names get about 2 million a second between them
+  against 3–4 million on one: that is a load's first sight of a name, once per process, and
+  workers loading the same stack find its names already made.
