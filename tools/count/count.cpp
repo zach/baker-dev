@@ -143,6 +143,31 @@ std::string append_text() {
     return s + ")\n";
 }
 
+// Script for baker::check: 50 classes, each declaring and handling two messages, an object
+// of each, and every object sent both messages and one more.
+std::string classes_text() {
+    std::string s;
+    for (int i = 0; i < 50; ++i) {
+        const std::string c = "Class" + std::to_string(i), o = "obj" + std::to_string(i);
+        s += "{class " + c + " (@handles hit heal) (hit ($p) {-= [hp] $p}) (heal ($p) 0)}\n";
+        s += "{new " + c + " " + o + "}\n";
+        s += "(on_turn {" + o + " hit 1} {" + o + " heal 2} {" + o + " taunt})\n";
+    }
+    return s;
+}
+
+// baker::check over `text`, n times.
+[[gnu::noinline]] int script_check_n(const std::string& text, long n) {
+    baker::Context ctx;
+    auto tree = baker::read_string(text, "classes.dta");
+    if (!tree) return 2;
+    for (long i = 0; i < n; ++i) {
+        const baker::CheckReport report = baker::check(**tree, ctx);
+        g_sink = static_cast<double>(report.warnings.size() + report.demand.size());
+    }
+    return 0;
+}
+
 // Config::check_layer of `over` on the table, n times.
 int check_n(std::string_view over, long n) {
     baker::Config cfg({.edit_mode = false, .tweaks = nullptr});
@@ -252,6 +277,8 @@ int main(int argc, char** argv) {
         std::vector<baker::ObjectBase*> ptrs;
         for (Captain& c : crowd) ptrs.push_back(&c);
         return send_all_n(ptrs, n);
+    } else if (which == "script_check") {  // baker::check of 50 script classes and sends
+        return script_check_n(classes_text(), n);
 #if BAKER_COUNT_HOST
     } else if (which == "frame") {  // a quiet frame of the host kit's Live, watching 2 files
         const auto dir = temp_dir() / "frame";
@@ -272,7 +299,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr,
                      "usage: baker_count CASE N; cases: parse lookup lookup_text set merge "
                      "merge_pinned merge_append check check_pinned call overload%s message "
-                     "message_loose handle_all%s\n",
+                     "message_loose handle_all script_check%s\n",
                      BAKER_COUNT_DECLARED ? " declared" : "", BAKER_COUNT_HOST ? " frame" : "");
         return 2;
     }

@@ -43,8 +43,21 @@ struct Checker {
     Build& report;
     const LoadSession* packs;
     HashMap<Symbol, Defined> defined;
-    HashMap<Symbol, Vec<Symbol>> classes;  // {class} in the tree: handlers
-    HashMap<Symbol, Symbol> objects;       // {new Class name} in the tree
+    // A {class} or {extend} in the trees: its handlers, and its (@handles ...) names.
+    struct ClassInfo {
+        Vec<Symbol> handlers;
+        Vec<Symbol> handles;
+        bool declares = false;
+    };
+    // A handler written in the trees, for the (@handles ...) finding, in written order.
+    struct HandlerSite {
+        Symbol cls;
+        Symbol name;
+        const Array* at;
+    };
+    HashMap<Symbol, ClassInfo> classes;
+    Vec<HandlerSite> handler_sites;
+    HashMap<Symbol, Symbol> objects;  // {new Class name} in the tree
     HashMap<Str, size_t> demand_index;
     Vec<std::pair<Symbol, Symbol>> warned;  // (pack, function)
 
@@ -66,10 +79,21 @@ struct Checker {
                 if (const Array* c = n.array()) collect(*c, n.type() == Type::Command);
         if (!is_command || a.size() < 2) return;
         if ((a[0].is("class") || a[0].is("extend")) && a[1].try_sym()) {
-            auto& handlers = classes[*a[1].try_sym()];
-            for (size_t i = 2; i < a.size(); ++i)
-                if (const Array* h = a[i].try_array(); h && !h->empty() && (*h)[0].try_sym())
-                    handlers.push_back(*(*h)[0].try_sym());
+            const Symbol cls = *a[1].try_sym();
+            ClassInfo& info = classes[cls];
+            for (size_t i = 2; i < a.size(); ++i) {
+                const Array* h = a[i].try_array();
+                if (!h || h->empty() || !(*h)[0].try_sym()) continue;
+                if (h->tag().is_meta()) {  // metadata, as read_handlers reads it (D248)
+                    if (h->tag() != Symbol("@handles")) continue;
+                    info.declares = true;
+                    for (size_t k = 1; k < h->size(); ++k)
+                        if (const auto n = (*h)[k].try_sym()) info.handles.push_back(*n);
+                    continue;
+                }
+                info.handlers.push_back(h->tag());
+                handler_sites.push_back({cls, h->tag(), h});
+            }
             return;
         }
         if (a[0].is("new") && a.size() >= 3 && a[1].try_sym() && a[2].try_sym()) {
@@ -167,7 +191,7 @@ struct Checker {
             if (*method == Symbol(m)) return;
         auto handles = [&](Symbol c) {
             if (auto it = classes.find(c); it != classes.end())
-                for (Symbol h : it->second)
+                for (Symbol h : it->second.handlers)
                     if (h == *method) return true;
             const ScriptClass* sc = impl.script_class(c);
             return sc && sc->handler(*method);
@@ -247,6 +271,42 @@ struct Checker {
         demand(*name, false, command);
     }
 
+    // Whether class `c` declares `name`: its (@handles ...) forms in the trees or in the
+    // Context, or, for a bound type, a typed handler (on<M>), whose binding is the
+    // declaration.
+    bool lists(Symbol c, Symbol name) const {
+        if (auto it = classes.find(c); it != classes.end())
+            if (std::find(it->second.handles.begin(), it->second.handles.end(), name) !=
+                it->second.handles.end())
+                return true;
+        if (const ScriptClass* sc = impl.script_class(c))
+            if (std::find(sc->handles.begin(), sc->handles.end(), name) != sc->handles.end())
+                return true;
+        if (const detail::TypeRecord* t = impl.type_named(c))
+            if (const detail::MethodEntry* m = t->method(name); m && !m->message.empty())
+                return true;
+        return false;
+    }
+
+    // The first (@handles ...) finding: a handler in the trees that its class, which
+    // declares, does not list, nor a base of it. A class that declares nothing gets none.
+    void undeclared_handlers() {
+        for (const HandlerSite& h : handler_sites) {
+            const auto it = classes.find(h.cls);
+            const ScriptClass* sc = impl.script_class(h.cls);
+            if (!(it != classes.end() && it->second.declares) && !(sc && sc->declares)) continue;
+            if (lists(h.cls, h.name)) continue;
+            const detail::TypeRecord* t = impl.type_named(h.cls);
+            if (t && std::any_of(t->bases.begin(), t->bases.end(),
+                                 [&](const auto* b) { return lists(b->symbol, h.name); }))
+                continue;
+            report.warnings.push_back(make_error(ErrorCode::NotFound,
+                                                 Str(h.cls.str()) + " handles " + quoted(h.name) +
+                                                     ", which its (@handles ...) does not list",
+                                                 h.at->file(), h.at->line()));
+        }
+    }
+
     void walk(const Array& a, bool is_command) {
         if (is_command && !a.empty()) call(a);
         if (a.height() > 1)
@@ -265,7 +325,7 @@ void check(std::span<const Array* const> trees, const Context& ctx, CheckReport&
     b.warnings.assign(report.warnings.begin(), report.warnings.end());
     for (const CheckReport::Demand& d : report.demand)
         b.demand.push_back({d.name, d.stub, {d.sites.begin(), d.sites.end()}, d.on});
-    Checker c{ctx.impl(), b, options.packs, {}, {}, {}, {}, {}};
+    Checker c{ctx.impl(), b, options.packs, {}, {}, {}, {}, {}, {}};
     for (size_t i = 0; i < b.demand.size(); ++i)
         c.demand_index[Checker::key(b.demand[i].name, b.demand[i].on)] = i;
     // Every tree's definitions first, so a call in one file to a function another defines
@@ -278,6 +338,7 @@ void check(std::span<const Array* const> trees, const Context& ctx, CheckReport&
         if (tree) c.collect(*tree, false);
     for (const Array* tree : all)
         if (tree) c.walk(*tree, false);
+    c.undeclared_handlers();
     Vec<CheckReport::Demand> demand;
     for (const Checker::DemandBuild& d : b.demand)
         demand.push_back({d.name, d.stub, List<CheckReport::Site>(d.sites), d.on});
