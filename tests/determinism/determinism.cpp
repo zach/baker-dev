@@ -339,6 +339,11 @@ std::string run(const baker::Allocator& alloc) {
         // A request's own budget: what it spends, and where it runs out (D332).
         baker::eval_request(ctx, "(9 {fib 12})", baker::string_out(reply), {.steps = 10'000});
         baker::eval_request(ctx, "(10 {fib 20})", baker::string_out(reply), {.steps = 500});
+        // An atomic request that fails leaves nothing it changed (D335).
+        baker::eval_request(ctx, "(11 {do {set $total 99} {new Ball b9 (lift 9)} {fib}})",
+                            baker::string_out(reply), {.atomic = true});
+        baker::eval_request(ctx, "(12 {do $total})", baker::string_out(reply));
+        baker::eval_request(ctx, "(13 {b9 bounce 0})", baker::string_out(reply));
         out += "== replies\n" + reply;
     }
 

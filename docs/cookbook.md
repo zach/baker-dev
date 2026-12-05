@@ -794,6 +794,23 @@ budgets on the Context bound it, on one thread or many.
   for (const Node& handler : mod_handlers)
       if (auto r = ctx.eval(handler, {.steps = 5'000}); !r) disable_mod(r.error());
   ```
+- **All or nothing.** A command stopped halfway leaves what it did so far: half a quest
+  given, an object made and never set up. `{.atomic = true}` undoes, when the evaluation
+  fails for any reason, what its script changed, newest first: variables it stored (not
+  those its own calls bound), parameters set on objects, objects it made with `{new}` and
+  its `{delete}`s, its `{func}`, `{override}`, `{class}` and `{extend}` definitions, and
+  the tasks it spawned. A task it cancels is cancelled when it succeeds. A native that
+  changes Baker-owned state registers its own undo with `args.on_rollback(fn, user)`,
+  called with `true` if the evaluation fails and `false` once it has succeeded, to release
+  `user`; the console's `config.set` restores the path's live value this way. What a native
+  does to the game's own state, a typed property's setter included, is the game's to undo.
+  Without `atomic` nothing is recorded; with it each change records one entry in storage the
+  Context keeps, so a warm evaluation that succeeds allocates nothing for it.
+
+  ```cpp
+  if (auto r = ctx.eval(handler, {.steps = 5'000, .atomic = true}); !r)
+      disable_mod(r.error());  // and the world is as it was before the handler ran
+  ```
 - **Natives that do more than a call.** A native costs one step unless it says otherwise.
   Give one that does the work of many calls a cost, `ctx.func("path_find", f)->cost(40)`,
   and have one that walks data spend as it goes, `args.spend(entries.size())`, which fails

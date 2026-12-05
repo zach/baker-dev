@@ -415,6 +415,8 @@ Expected<void> Context::Impl::set_property(ObjectBase& o, Symbol name, const Nod
                                          Str(baker::type_name(value.type())),
                                      at.file(), at.line()));
     }
+    if (journaling) [[unlikely]]
+        note_param(o, name);
     if (!o.params_) o.params_ = detail::create<ObjectParams>(alloc, alloc);
     for (auto& [k, v] : o.params_->items)
         if (k == name) {
@@ -499,10 +501,7 @@ void Context::Impl::retire(Vec<ScriptClass::Handler>& handlers) {
     }
 }
 
-void Context::Impl::note_function(Symbol name) {
-    if (!in_autorun) return;
-    for (const SavedFunction& s : autorun_functions)
-        if (s.name == name) return;  // the first change keeps what was there before
+Context::Impl::SavedFunction Context::Impl::save_function(Symbol name) const {
     SavedFunction entry{
         name, false, Tier::Native, Status::Normal, {}, Str(alloc), Vec<detail::Overload>(alloc),
         {},   0};
@@ -519,50 +518,95 @@ void Context::Impl::note_function(Symbol name) {
         entry.cost_kind = f->cost_kind;
         entry.evaluates_once = f->evaluates_once;
     }
-    autorun_functions.push_back(std::move(entry));
+    return entry;
 }
 
-void Context::Impl::note_class(Symbol name) {
-    if (!in_autorun) return;
-    for (const SavedClass& s : autorun_classes)
-        if (s.name == name) return;
+Context::Impl::SavedClass Context::Impl::save_class(Symbol name) const {
     SavedClass entry{name, Vec<ScriptClass::Handler>(alloc), Vec<Symbol>(alloc)};
     if (const ScriptClass* c = script_class(name)) {
         entry.handlers = c->handlers;
         entry.handles = c->handles;
         entry.declares = c->declares;
+        entry.existed = true;
     }
-    autorun_classes.push_back(std::move(entry));
+    return entry;
+}
+
+void Context::Impl::restore(SavedFunction& s) {
+    Function& f = function(s.name);
+    retire(f.overloads);  // a body of it may be running
+    if (s.existed) {
+        f.tier = s.tier;
+        f.status = s.status;
+        f.replacement = s.replacement;
+        f.doc = std::move(s.doc);
+        f.overloads = std::move(s.overloads);
+        f.file = s.file;
+        f.line = s.line;
+        f.cost = s.cost;
+        f.cost_kind = s.cost_kind;
+        f.evaluates_once = s.evaluates_once;
+    } else {
+        f.reset_cost();
+    }
+    f.refresh();
+}
+
+// `remove_new`: a class that did not exist is removed, not left empty. run_autorun leaves it
+// (an object its commands made may be of it); an atomic evaluation removes its objects too.
+void Context::Impl::restore(SavedClass& s, bool remove_new) {
+    ScriptClass* c = script_class(s.name);
+    if (!c) return;
+    retire(c->handlers);
+    if (remove_new && !s.existed) {
+        class_by_name[s.name.index()] = nullptr;
+        for (size_t i = 0; i < classes.size(); ++i)
+            if (classes[i].get() == c) {
+                retired_classes.push_back(std::move(classes[i]));
+                classes.erase(classes.begin() + static_cast<ptrdiff_t>(i));
+                unsettled = true;
+                break;
+            }
+        return;
+    }
+    c->handlers = std::move(s.handlers);
+    c->handles = std::move(s.handles);
+    c->declares = s.declares;
+}
+
+void Context::Impl::note_function(Symbol name) {
+    if (in_autorun) {
+        bool noted = false;  // the first change keeps what was there before
+        for (const SavedFunction& s : autorun_functions) noted = noted || s.name == name;
+        if (!noted) autorun_functions.push_back(save_function(name));
+    }
+    if (journaling) [[unlikely]] {
+        Undo u;
+        u.kind = Undo::Kind::Function;
+        u.index = static_cast<uint32_t>(journal_functions.size());
+        journal_functions.push_back(save_function(name));
+        journal.push_back(std::move(u));
+    }
+}
+
+void Context::Impl::note_class(Symbol name) {
+    if (in_autorun) {
+        bool noted = false;
+        for (const SavedClass& s : autorun_classes) noted = noted || s.name == name;
+        if (!noted) autorun_classes.push_back(save_class(name));
+    }
+    if (journaling) [[unlikely]] {
+        Undo u;
+        u.kind = Undo::Kind::Class;
+        u.index = static_cast<uint32_t>(journal_classes.size());
+        journal_classes.push_back(save_class(name));
+        journal.push_back(std::move(u));
+    }
 }
 
 void Context::Impl::retract_autorun() {
-    for (size_t i = autorun_functions.size(); i-- > 0;) {
-        SavedFunction& s = autorun_functions[i];
-        Function& f = function(s.name);
-        retire(f.overloads);  // a body of it may be running
-        if (s.existed) {
-            f.tier = s.tier;
-            f.status = s.status;
-            f.replacement = s.replacement;
-            f.doc = std::move(s.doc);
-            f.overloads = std::move(s.overloads);
-            f.file = s.file;
-            f.line = s.line;
-            f.cost = s.cost;
-            f.cost_kind = s.cost_kind;
-            f.evaluates_once = s.evaluates_once;
-        } else {
-            f.reset_cost();
-        }
-        f.refresh();
-    }
-    for (size_t i = autorun_classes.size(); i-- > 0;)
-        if (ScriptClass* c = script_class(autorun_classes[i].name)) {
-            retire(c->handlers);
-            c->handlers = std::move(autorun_classes[i].handlers);
-            c->handles = std::move(autorun_classes[i].handles);
-            c->declares = autorun_classes[i].declares;
-        }
+    for (size_t i = autorun_functions.size(); i-- > 0;) restore(autorun_functions[i]);
+    for (size_t i = autorun_classes.size(); i-- > 0;) restore(autorun_classes[i], false);
     autorun_functions.clear();
     autorun_classes.clear();
 }
@@ -570,6 +614,7 @@ void Context::Impl::retract_autorun() {
 void Context::Impl::settle() {
     retired_overloads.clear();
     retired_handlers.clear();
+    retired_classes.clear();
     unsettled = false;
     if (!ticking) self.sync();  // while a Scheduler ticks, removals wait for its sync point
 }
@@ -650,6 +695,8 @@ Error Context::resolve_error(const Node& object, std::string_view type) const {
 
 Expected<void> Raw<Var>::store(Node v) const {
     if (cell_) {
+        if (Context::Impl& impl = ctx_->impl(); impl.journaling) [[unlikely]]
+            impl.note_cell(cell_);
         *cell_ = std::move(v);
         return {};
     }
@@ -758,6 +805,8 @@ void register_object_builtins(Context& ctx) {
         const Symbol name = *a.raw(0).try_sym();
         Context::Impl& impl = a.context().impl();
         ScriptClass* cls = impl.script_class(name);
+        const bool made_now = !cls;
+        if (made_now && impl.type_named(name)) impl.note_class(name);  // before it is made
         if (!cls) {
             const detail::TypeRecord* native = impl.type_named(name);
             if (!native)
@@ -777,7 +826,7 @@ void register_object_builtins(Context& ctx) {
         bool declares = false;
         if (auto r = read_handlers(a, impl, added, handles, declares); !r)
             return Unexpected(r.error());
-        impl.note_class(name);
+        if (!made_now) impl.note_class(name);
         impl.retire(cls->handlers);
         cls->declares = cls->declares || declares;  // (@handles ...) adds to the set
         for (const Symbol n : handles)
@@ -842,6 +891,8 @@ void register_object_builtins(Context& ctx) {
             impl.destroy_owned(object);
             return Unexpected(a.error(Str(node.error().message()), ErrorCode::Refused));
         }
+        if (impl.journaling) [[unlikely]]
+            impl.note_made(node->object_handle());
         for (; i < a.size(); ++i) {
             const Array* p = a.raw(i).try_array();
             Expected<void> r;

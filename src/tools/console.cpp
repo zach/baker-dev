@@ -100,6 +100,29 @@ struct Step {
     Config& cfg;
 };
 
+// What a config.set replaced, for an atomic evaluation (EvalLimits::atomic): the path's
+// scratch values, or none. Undone, it sets them again, or clears the path from scratch.
+struct SetUndo {
+    SetUndo(Config& c, std::string_view p, const Allocator& a) : cfg(c), path(p), alloc(a) {}
+    Config& cfg;
+    Str path;
+    std::optional<RowValues> old;
+    Allocator alloc;
+
+    static void run(void* user, bool undo) {
+        auto* u = static_cast<SetUndo*>(user);
+        if (undo) {
+            const Step step(u->cfg, "config.set");
+            if (u->old)
+                (void)u->cfg.set(Path(u->path), u->old->nodes());
+            else
+                (void)u->cfg.clear_scratch(u->path);
+        }
+        const Allocator alloc = u->alloc;
+        detail::destroy(alloc, u);
+    }
+};
+
 Expected<Node> explain_node(Config& cfg, std::string_view path) {
     auto entries = explain(cfg, Path(path));
     if (!entries) return Unexpected(std::move(entries).error());
@@ -291,10 +314,19 @@ Expected<void> bind_config_tools(Context& ctx, Config& cfg, const ConfigToolOpti
                 }
                 if (nodes.empty())
                     return Unexpected(make_error(ErrorCode::Type, "config.set needs a value"));
+                auto* undo = detail::create<SetUndo>(values.context().allocator(), tools->cfg,
+                                                     path.text, values.context().allocator());
+                if (auto was = explain(tools->cfg, Path(path.text)))
+                    for (const ExplainEntry& e : *was)
+                        if (e.layer == Symbol("scratch")) undo->old = e.values;
                 const Step step(tools->cfg, "config.set");
                 auto r = tools->cfg.set(Path(path.text),
                                         std::span<const Node>(nodes.data(), nodes.size()));
-                if (!r) return Unexpected(std::move(r).error());
+                if (!r) {
+                    SetUndo::run(undo, false);
+                    return Unexpected(std::move(r).error());
+                }
+                values.on_rollback(&SetUndo::run, undo);  // what it replaced, if it fails
                 return nodes.size() == 1 ? nodes[0] : list(nodes);
             },
             "Tunes a path live, in the scratch layer; returns the value set.", true);

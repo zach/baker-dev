@@ -461,12 +461,155 @@ Expected<Node> Context::run(std::span<const Node> nodes) {
 
 Expected<Node> Context::eval(const Node& node, const EvalLimits& limits) {
     StepLimit limit(*impl_, limits.steps);
-    return eval(node);
+    if (!limits.atomic) return eval(node);
+    Scope scope(*this);
+    Expected<Node> r = impl_->run_atomic(std::span<const Node>(&node, 1));
+    if (impl_->unsettled && impl_->depth == 0) impl_->settle();
+    return r;
 }
 
 Expected<Node> Context::run(std::span<const Node> nodes, const EvalLimits& limits) {
     StepLimit limit(*impl_, limits.steps);
-    return run(nodes);
+    if (!limits.atomic) return run(nodes);
+    Scope scope(*this);
+    Expected<Node> r = impl_->run_atomic(nodes);
+    if (impl_->unsettled && impl_->depth == 0) impl_->settle();
+    return r;
+}
+
+// --- The journal of an atomic evaluation (D335). ---
+
+Expected<Node> Context::Impl::run_atomic(std::span<const Node> nodes) {
+    const JournalMark mark = open_journal();
+    Expected<Node> r = nodes.size() == 1 ? eval(nodes[0]) : run(nodes);
+    close_journal(mark, r.has_value());
+    return r;
+}
+
+Context::Impl::JournalMark Context::Impl::open_journal() {
+    if (journaling++ == 0) journal_saved = saved.size();
+    return {journal.size(), deferred.size(), journal_functions.size(), journal_classes.size(),
+            saved.size()};
+}
+
+void Context::Impl::close_journal(const JournalMark& m, bool ok) {
+    const uint32_t open = journaling;
+    journaling = 0;  // what an undo does is not recorded
+    if (!ok) {
+        // Its {delete}s, and removals natives asked for, are dropped; then each change is
+        // undone, newest first.
+        deferred.erase(deferred.begin() + static_cast<ptrdiff_t>(m.deferred), deferred.end());
+        for (size_t i = journal.size(); i-- > m.journal;) {
+            Undo& u = journal[i];
+            switch (u.kind) {
+                case Undo::Kind::Cell:
+                    // A call of this evaluation bound the cell: its binding is gone already.
+                    if (u.bound == SIZE_MAX || u.bound < m.saved) *u.cell = std::move(u.old);
+                    break;
+                case Undo::Kind::Param:
+                    if (Slot* s = slot(u.object); s && s->object->params_) {
+                        auto& items = s->object->params_->items;
+                        for (size_t k = 0; k < items.size(); ++k)
+                            if (items[k].first == u.name) {
+                                if (u.existed)
+                                    items[k].second = std::move(u.old);
+                                else
+                                    items.erase(items.begin() + static_cast<ptrdiff_t>(k));
+                                break;
+                            }
+                    }
+                    break;
+                case Undo::Kind::Made:
+                    if (ticking || depth)
+                        defer_removal(u.object);
+                    else
+                        remove_now(u.object);
+                    break;
+                case Undo::Kind::Function: restore(journal_functions[u.index]); break;
+                case Undo::Kind::Class: restore(journal_classes[u.index], true); break;
+                case Undo::Kind::Spawn: u.scheduler->cancel(u.task); break;
+                case Undo::Kind::Cancel: break;  // never made
+                case Undo::Kind::Native: u.rollback(u.user, true); break;
+            }
+        }
+        journal.erase(journal.begin() + static_cast<ptrdiff_t>(m.journal), journal.end());
+        journal_functions.erase(journal_functions.begin() + static_cast<ptrdiff_t>(m.functions),
+                                journal_functions.end());
+        journal_classes.erase(journal_classes.begin() + static_cast<ptrdiff_t>(m.classes),
+                              journal_classes.end());
+    }
+    if (open == 1) {
+        // The outermost succeeded, or has undone everything: what waited for it now runs,
+        // and the journal is forgotten, its storage kept.
+        for (Undo& u : journal) {
+            if (u.kind == Undo::Kind::Cancel) u.scheduler->cancel(u.task);
+            if (u.kind == Undo::Kind::Native) u.rollback(u.user, false);
+        }
+        journal.clear();
+        journal_functions.clear();
+        journal_classes.clear();
+    }
+    journaling = open - 1;
+}
+
+void Context::Impl::note_cell(Node* cell) {
+    Undo u;
+    u.kind = Undo::Kind::Cell;
+    u.cell = cell;
+    // The binding that holds it, if a call of an open atomic evaluation made it: innermost.
+    for (size_t i = saved.size(); i-- > journal_saved;)
+        if (saved[i].first == cell) {
+            u.bound = i;
+            break;
+        }
+    u.old = *cell;
+    journal.push_back(std::move(u));
+}
+
+void Context::Impl::note_param(ObjectBase& object, Symbol name) {
+    Undo u;
+    u.kind = Undo::Kind::Param;
+    u.object = object.handle_;
+    u.name = name;
+    if (object.params_)
+        for (const auto& [k, v] : object.params_->items)
+            if (k == name) {
+                u.existed = true;
+                u.old = v;
+                break;
+            }
+    journal.push_back(std::move(u));
+}
+
+void Context::Impl::note_made(ObjectHandle h) {
+    Undo u;
+    u.kind = Undo::Kind::Made;
+    u.object = h;
+    journal.push_back(std::move(u));
+}
+
+void Context::Impl::note_spawn(Scheduler& s, TaskHandle task) {
+    Undo u;
+    u.kind = Undo::Kind::Spawn;
+    u.scheduler = &s;
+    u.task = task;
+    journal.push_back(std::move(u));
+}
+
+void Context::Impl::note_cancel(Scheduler& s, TaskHandle task) {
+    Undo u;
+    u.kind = Undo::Kind::Cancel;
+    u.scheduler = &s;
+    u.task = task;
+    journal.push_back(std::move(u));
+}
+
+void Context::Impl::note_rollback(Args::Rollback undo, void* user) {
+    Undo u;
+    u.kind = Undo::Kind::Native;
+    u.rollback = undo;
+    u.user = user;
+    journal.push_back(std::move(u));
 }
 
 List<Error> Context::run_autorun(std::span<const Node> commands) {
@@ -1039,6 +1182,14 @@ Expected<void> Args::spend(uint64_t steps) const {
     return {};
 }
 
+void Args::on_rollback(Rollback undo, void* user) const {
+    Context::Impl& impl = ctx_->impl();
+    if (impl.journaling)
+        impl.note_rollback(undo, user);
+    else
+        undo(user, false);
+}
+
 Expected<Node> Args::eval_node(const Node& n) const {
     Expected<Node> r = ctx_->impl().eval(n);
     if (!r) locate(r.error(), *command_);
@@ -1148,7 +1299,7 @@ Expected<Raw<Var>> read_var(const Args& a, size_t i) {
         return Unexpected(a.error("argument " + detail::decimal(static_cast<int64_t>(i + 1)) +
                                   " of " + quoted(a.name()) + " must be a $variable, not " +
                                   Str(type_name(n.type()))));
-    return Raw<Var>(a.context().impl().cell(n.var_name()), n.var_name());
+    return Raw<Var>(a.context(), a.context().impl().cell(n.var_name()), n.var_name());
 }
 }  // namespace detail
 
