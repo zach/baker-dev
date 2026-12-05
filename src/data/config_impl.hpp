@@ -13,6 +13,7 @@
 #include "table_build.hpp"
 #include "text.hpp"
 #include "tweak_index.hpp"
+#include "whole.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -56,7 +57,7 @@ struct LayerState {
     // A record the Config makes: its own containers from its allocator (D61). A copy keeps
     // its source's.
     explicit LayerState(const Allocator& a)
-        : name(a), path(a), file(a), deps(a), tested(a), dir(a), group(a) {}
+        : name(a), path(a), file(a), deps(a), tested(a), dir(a), group(a), shapes(a) {}
 
     Str name;
     Str path;      // as given; empty for an overlay; the name, for text
@@ -87,6 +88,9 @@ struct LayerState {
     // host asked for; options.enabled is that and the condition holding. Null: no condition.
     Ref<Array> when;
     bool wanted = true;
+    // A layer pushed from a stack image: the #shape forms its section recorded, which its
+    // session adds to the one below whenever it is rebuilt (D331). Empty for any other.
+    Vec<ShapeDecl> shapes;
 };
 
 // One path in scratch. The array is owned by scratch alone, so set() may change it in
@@ -661,6 +665,37 @@ struct Config::Impl {
     // --- Merging ---
 
     [[nodiscard]] Ref<Array> merged() const;
+    // The merge rules in force for the merge of layer `i` (D331): those of the session below
+    // it, which holds what the layers under `i` declared; `layers.size()`: scratch's, every
+    // layer's. Null when no field is (@whole).
+    [[nodiscard]] const detail::WholeRules* rules_below(size_t i) const noexcept {
+        return detail::SessionAccess::whole_rules(session_for_rules(i));
+    }
+    [[nodiscard]] const LoadSession& session_for_rules(size_t i) const noexcept {
+        for (size_t k = std::min(i, layers.size()); k-- > 0;)
+            if (layers[k].after) return *layers[k].after;
+        return base;
+    }
+    // The stack as the enabled layers below `i` merge (`layers.size()`: all of them), each
+    // under the rules in force below it, as merged() builds the root: what write-back, a
+    // layer's check and the tools merge against.
+    [[nodiscard]] Ref<Array> merged_below(size_t i, size_t skip = SIZE_MAX) const {
+        Ref<Array> r = Array::make(0);
+        for (size_t k = 0; k < std::min(i, layers.size()); ++k)
+            if (layers[k].options.enabled && k != skip)
+                r = detail::merge_layer(*r, *layers[k].root, rules_below(k), merge_scratch);
+        return r;
+    }
+    // A layer pushed as a tree, from a stack image, keeps the #shape forms its section
+    // recorded (LayerState::shapes): its session is the one below with those forms added,
+    // so that its rules govern the layers above it (D331); any other tree's is `below`.
+    [[nodiscard]] Rc<LoadSession> overlay_session(const Rc<LoadSession>& below,
+                                                  const LayerState& l) const {
+        if (l.shapes.empty()) return below;
+        auto s = Rc<LoadSession>::make(alloc, *below);
+        for (const ShapeDecl& d : l.shapes) detail::SessionAccess::add_shape(*s, d);
+        return s;
+    }
 
     // read_session(): the session after the last file layer, which carries every layer's
     // packs and origins (each layer reads over a copy of the one below).

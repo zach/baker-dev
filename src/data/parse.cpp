@@ -1718,6 +1718,9 @@ void SessionAccess::add_shape(LoadSession& s, ShapeDecl shape) {
 const WholeRules* SessionAccess::whole_rules(const LoadSession& s) noexcept {
     return s.st_->whole.get();
 }
+Rc<WholeRules> SessionAccess::shared_whole_rules(const LoadSession& s) noexcept {
+    return s.st_->whole;
+}
 void SessionAccess::set_macro_pack(LoadSession& s, Symbol macro, Symbol file) {
     const auto& packs = s.st_->packs;
     for (size_t i = 0; i < packs.size(); ++i)

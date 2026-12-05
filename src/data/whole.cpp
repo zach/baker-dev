@@ -1,4 +1,5 @@
 #include "whole.hpp"
+#include "merge.hpp"
 
 #include <algorithm>
 #include <optional>
@@ -115,6 +116,11 @@ Rc<WholeRules> build_whole_rules(std::span<const ShapeDecl> shapes, const LoadSe
     }
     if (!any) return nullptr;
     auto rules = Rc<WholeRules>::make(alloc, alloc);
+    const auto mention = [&](Symbol name) {
+        const uint32_t i = name.index();
+        if ((i >> 6) >= rules->names.size()) rules->names.resize((i >> 6) + 1, 0);
+        rules->names[i >> 6] |= uint64_t{1} << (i & 63);
+    };
     for (const Declared& s : declared)
         for (const Held& h : s.fields) {
             if (!h.whole) continue;
@@ -123,9 +129,34 @@ Rc<WholeRules> build_whole_rules(std::span<const ShapeDecl> shapes, const LoadSe
             r.at = s.at;
             r.keyed = s.keyed;
             r.field = h.field;
+            mention(h.field);
             rules->rules.push_back(std::move(r));
         }
     return rules;
+}
+
+bool WholeRules::governs(std::span<const Symbol> chain, Symbol field) const noexcept {
+    if (chain.empty()) return false;  // a child of the root: no record holds it
+    static const Symbol any("*");
+    const Symbol parent = chain.back();
+    const std::span<const Symbol> above = chain.first(chain.size() - 1);
+    for (const WholeRule& r : rules) {
+        if (r.field != field || (!r.keyed && r.shape != parent)) continue;
+        if (!r.keyed && r.at.empty()) return true;  // by its tag, anywhere
+        if (r.at.size() != above.size()) continue;
+        bool at = true;
+        for (size_t i = 0; i < above.size() && at; ++i) at = r.at[i] == any || r.at[i] == above[i];
+        if (at) return true;
+    }
+    return false;
+}
+
+Ref<Array> merge_layer(const Array& stack, const Array& layer, const WholeRules* rules,
+                       MergeScratch& scratch) {
+    scratch.whole = rules;
+    Ref<Array> merged = merge(stack, layer, MergePolicy::Overwrite, scratch);
+    scratch.whole = nullptr;
+    return merged;
 }
 
 }  // namespace baker::detail

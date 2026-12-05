@@ -7,6 +7,7 @@
 #include "common/containers.hpp"
 #include "data/config_impl.hpp"
 #include "internal.hpp"
+#include "tools/access.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -340,13 +341,15 @@ void check(const Config& cfg, const Context& ctx, CheckReport& report, const Che
     if constexpr (!kShipping) {
         Vec<Error> folds(report.warnings.begin(), report.warnings.end());
         const size_t before = folds.size();
+        // Each under the merge rules in force below it, as the root is (D331).
+        const auto& impl = detail::ToolsAccess::impl(cfg);
+        detail::MergeScratch scratch;
         Ref<Array> stack = Array::make(0);
-        for (const Symbol name : cfg.layers()) {
-            if (!cfg.layer_enabled(name.str())) continue;
-            const Ref<Array> layer = cfg.layer_root(name.str());
-            if (!layer) continue;
-            config_internal::fold_warnings(*stack, *layer, folds);
-            stack = merge(*stack, *layer);
+        for (size_t i = 0; i < impl.layers.size(); ++i) {
+            const auto& l = impl.layers[i];
+            if (!l.options.enabled || !l.root) continue;
+            config_internal::fold_warnings(*stack, *l.root, folds);
+            stack = detail::merge_layer(*stack, *l.root, impl.rules_below(i), scratch);
         }
         if (folds.size() != before) report.warnings = List<Error>(folds);
     }

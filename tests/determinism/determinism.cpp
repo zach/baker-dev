@@ -88,7 +88,8 @@ struct Scrambler {
 Scrambler g_scrambler;
 
 // The data: two layers, with macros, a define, commands read as values, a curve, a list
-// composed by the layer above, records that repeat, and a call nobody has written.
+// composed by the layer above, records that repeat, a whole field the layer above replaces
+// (D331), and a call nobody has written.
 constexpr std::string_view kBase = R"(
 [RED 1 0 0]
 [LOOT (loot coin gem 'cut ruby')]
@@ -110,6 +111,8 @@ constexpr std::string_view kBase = R"(
 (names zeta alpha mid 'with space' "a string\nwith a newline \qquoted\q")
 (numbers 0.1 0.2 0.30000000000000004 1e21 1e-7 -0.0 123456789012345678 5e-324 1.7976931348623157e308)
 (items climbing_gloves glider lamp_oil)
+#shape (gate (when any (@whole)))
+(gate (when (all lit (not wet))))
 (rules (on_hit {spawn_fx spark}) (on_die {spawn_fx {not_written_yet 1}}))
 )";
 
@@ -117,6 +120,7 @@ constexpr std::string_view kOver = R"(
 (enemy (grunt (speed 3.75) (hp {* 31 $difficulty})) (archer (range 12.5) (color RED)))
 (items #append rope torch)
 (names #drop mid)
+(gate (when (any key (all lit dry))))
 )";
 
 // Script, one form a line, each evaluated in turn and its value or error written down.

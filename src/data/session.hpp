@@ -111,6 +111,8 @@ struct SessionAccess {
     // The merge rules the session's #shape forms make (D330), which add_shape keeps: null
     // when no field is (@whole).
     [[nodiscard]] static const WholeRules* whole_rules(const LoadSession& s) noexcept;
+    // The same, shared, for an owner that outlives the session (a LayerChecker).
+    [[nodiscard]] static Rc<WholeRules> shared_whole_rules(const LoadSession& s) noexcept;
 };
 
 }  // namespace baker::detail

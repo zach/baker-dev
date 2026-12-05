@@ -12370,3 +12370,107 @@ so a layer that restates it as `(when (any c d))` merges by tag and leaves `(whe
   checked as `boss_def` though tagged `boss`) is checked by the shape walk but governs no
   merge. The merge rules come from the forms alone, and following field types would need
   the shape library's resolution; left until a host asks.
+
+## D331. The merge replaces a whole field, under the rules declared below each layer
+
+*Step 8 of `dev/requirements-0003-0005.md` (note 0005, §3.3; the owner's Q9), over D330's
+rules.* A field a `#shape` marks `(@whole)` is now replaced by the layer that restates it:
+`(cond (any c d))` over `(cond (all a (not b)))` reads `(cond (any c d))`.
+
+- **Which rules govern a merge.** Layer *i* merges under `Impl::rules_below(i)`: the rules of
+  the session after the layer below it (`LayerState::after`, D330), or of the base session
+  for the bottom layer; scratch, and the overlay its entries build, under those of the
+  session after the top layer. So a rule declared by layer *k* governs every layer above *k*
+  and scratch, never *k* or below: a layer that declares and writes a field in one file adds
+  it whole, as a new key. The rules are those of the layers *read* below, enabled or not, as
+  the note has them built at read; a disabled layer's `#shape` still governs above it, as its
+  macros still reach the layers above. The shape check reads enabled layers only; the two
+  differ only for a stack that disables the layer declaring a rule.
+- **One helper.** `detail::merge_layer(stack, layer, rules, scratch)` (`whole.hpp`) sets
+  `MergeScratch::whole` for one merge, and `Impl::merged_below(i, skip)` merges the enabled
+  layers below *i*, each under its rules. Every merge of layers goes through them:
+  `merged()` and scratch; the overlay nest of scratch's entries (`scratch_root`); the push's
+  verb check (`config.cpp`, was 1299); `write` with a pin and `promote` (`config_write.cpp`,
+  was 738, 770–772); the layer check, both `check_candidate`'s stack below a placed candidate
+  and the candidate's own merge (`run_check`, via `Basis::whole`), `check_left_out`, and a
+  `LayerChecker`, which keeps the rules above its stack in an `Rc` (`config_check.cpp`, was
+  441, 492, 504); `layer_effect`'s stack without the layer (`tools/layers.cpp`); and
+  `check()`'s fold walk (`script/check.cpp`), which read the public `merge()` and now walks
+  the Config's layers, with its own scratch. `baker::merge(base, over, policy)` and `#merge`
+  stay shape-free.
+- **In the merge.** `merge_into` tests `scratch.whole` once and runs
+  `WholeMerge::run<false>`, the merge as it was, or `run<true>`; the recursion stays in the
+  instantiation it started in, so a stack with no `(@whole)` pays one test per merge, not
+  per key (the note allowed one per matched key). Under rules, at each matched tagged child:
+  a bit test of its tag's symbol index in `WholeRules::names` (the field names some rule
+  mentions); only for a mentioned name, and a child without its own `#append` or `#drop`,
+  `is_whole` gathers the ancestors' tags, which each recursion level keeps in its `Level`
+  slot (`Level::tag`), and matches the rules' `(@at ...)`, `(@keyed)` or tag against them, as
+  the shape walk's `governs` does. Then `replace_whole`: the layer's values and tagged
+  children (cleaned of verbs, which resolve against nothing as in a new key), then the
+  stack's metadata, into which the layer's metadata merges key by key; the field keeps the
+  stack's key and is located where the layer wrote it.
+- **The verbs.** `(field #remove)` removes it, as before. A whole field carrying its own
+  `#append` or `#drop` takes the ordinary path, `apply_verb` on its top-level children, so
+  appending a record to a whole list of records works.
+- **The stack image.** A layer section's record carries, in a stack whose read session has
+  rules, the `#shape` forms its layer declared (other images are unchanged: no format
+  change, no version). `push_image_layers` replays each section into a copy of the base, not
+  the base, keeps the forms on the layer (`LayerState::shapes`), and gives the layer a
+  session with them over the one below (`Impl::overlay_session`), rebuilt the same way
+  wherever an overlay's session is (`reread`, `set_defines`). A cached layer replays its
+  forms at read (D330). The test: text, caches and the image give the same tree, and a layer
+  pushed above the image's obeys the image layer's rule.
+- **Tests** (`tests/data/test_whole_merge.cpp`): the expression replaced, and merged without
+  the rule; an undeclared field and a same-named field under another tag merge as before;
+  a rule in layer 2 leaves layer 2's own merge alone and governs layer 3; scratch (`set` of
+  a tagged value); metadata below kept and the layer's merged in; `#remove`, `#append`,
+  `#drop`, and a verb deeper inside; a typed list of records marked whole restated in a new
+  order, and a record appended; a keyed shape at an `(@at ...)` path governs there and not
+  under another parent; the cache and image test above; `check_layer_text` and a
+  `LayerChecker`'s candidate merged under the rules; `promote`. The determinism corpus gains
+  a whole field its upper layer replaces, and `baker_alloc_tests`' Config scenario one too
+  (no `operator new`).
+- **Numbers.** `tools/count_instructions.py` against step 7 (b568a4e), instructions per
+  operation; three new driver cases merge a Config's stack (a 2,000-item table layer and a
+  400-row layer toggled each op): `merge_stack` with no rule, `merge_ruled` with a rule on a
+  field no row writes, `merge_whole` with 400 whole lists restated:
+
+  | case | step 7 | step 8 | change |
+  |---|---:|---:|---:|
+  | parse | 1,915,233 | 1,915,935 | +0.04% |
+  | merge | 1,227,821 | 1,226,613 | −0.10% |
+  | merge_pinned | 1,367,087 | 1,367,902 | +0.06% |
+  | merge_append | 1,665,067 | 1,672,873 | +0.47% |
+  | merge_stack | 561,526 | 560,796 | −0.13% |
+  | merge_ruled | 598,178 | 614,037 | +2.65% |
+  | merge_whole | 641,389 | 658,038 | +2.60% |
+  | check | 3,934,036 | 3,924,618 | −0.24% |
+  | lookup | 209 | 209 | 0 |
+  | set | 689 | 689 | 0 |
+
+  - *No rules.* The counts move by up to ±0.1% between runs of the same two binaries (the
+    symbol table's per-process seed, D312). `merge_append`'s +0.47% (7,800 a merge) is
+    inlining, not work: `run<false>` is the old body unchanged, and cachegrind puts the
+    difference in what GCC inlines into it (`apply_verb`'s range insert out of line, the
+    reference release in), which a first version that tested a null pointer at every
+    matched key had at +0.9% to +1.3% on every merge case; forcing `same_nodes` inline and
+    `apply_verb` out of line, as GCC had them, brought the others back to noise. Timings:
+    `tools/bench_compare.py --bench layers layers_shape --runs 11 --pin 2` against step 7:
+    `layers` −4.0% to +1.1%, two rows outside the other's range (`check_layer_text` +1.1%,
+    a narrow range, read as layout; `push_layer` tree with policy, report held, −4.0%);
+    `layers_shape` −5.0% to +0.5%, every row the same or faster, five outside the range.
+    An earlier run of `layers` (15 runs) had every row within noise, −3.7% to +1.0%.
+  - *With a rule.* +2.65% a merge of the stack, about 20 instructions a matched key: the bit
+    test, the level's tag, and the `run<true>` instantiation. A first version kept the chain
+    of tags in a vector pushed and popped at every recursion, out of line: +6.4%; the slot in
+    `Level` and the bit test before any call took it down.
+  - *Replacing.* `merge_whole` +2.6% over step 7, where the same rows merged as values: the
+    match of the field's place, which `tags` makes every time, and the rebuild. A whole field
+    replaced is not cheaper than a merge of its values; it is cheaper than the recursion into
+    a deep expression it skips, which the stacks do not hold yet.
+- **Left for step 9.** `collect_leaves` (and so `layer_effect`, `diff`, `promote`'s rows,
+  `explain`, the layer check's effect) still walks into a whole field; the fold warning still
+  fires inside one; `config.set` of a path inside one is not refused; the shape walk still
+  descends into one; `format` and `--baker-mint-ids` are untested with one; the shapes JSON
+  does not report `whole`.
