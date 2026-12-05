@@ -174,6 +174,7 @@ if(BAKER_BUILD_SCRIPT)
     src/script/builtins.cpp
     src/script/check.cpp
     src/script/context.cpp
+    src/script/cost.cpp
     src/script/object.cpp
     src/script/request.cpp
     src/script/script_tasks.cpp

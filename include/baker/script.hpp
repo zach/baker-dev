@@ -717,6 +717,13 @@ private:
     void* f_;
 };
 
+// The most steps a call can spend, before it runs (cost_bound).
+struct CostBound {
+    bool bounded = false;
+    uint64_t steps = 0;  // when bounded: no run spends more
+    Error why;           // when not: the first reason, located at the call that gives it
+};
+
 // The result of baker::check (below).
 struct CheckReport {
     struct Site {
@@ -749,6 +756,15 @@ struct CheckReport {
         List<SendSite> sites;
     };
     List<Send> sends;  // in order of first appearance
+    // Under CheckOptions::costs: each script function the trees define ({func}, {override}),
+    // in order of first appearance, with its bound (cost_bound) and where it is defined.
+    struct Cost {
+        Symbol name;
+        Symbol file;
+        int32_t line = 0;
+        CostBound bound;
+    };
+    List<Cost> costs;
     // Filled by the host, not by check: what loading the data reported (a file that did not
     // parse, an #autorun command that failed), and its shape check (baker::shape, which this
     // library does not depend on). A shape warning is a field no shape declares.
@@ -785,7 +801,33 @@ struct CheckOptions {
     // A call to a function nothing defines fails the check (CheckReport::ok), unless the
     // function is declared a stub: an agent's or CI's gate, where it is nearly always a typo.
     bool unresolved_fails = false;
+    // The report lists each script function the trees define with its cost_bound
+    // (CheckReport::costs).
+    bool costs = false;
 };
+
+// The most steps a call of `function` with arguments that cost nothing, or an evaluation of
+// `command`, can spend: in the run-time count's own units (Context::set_step_budget), so no
+// run spends more. It reads what check reads, the Context's registrations and then the
+// definitions in `trees` over them (and the session's #shape rules, from options.packs), and
+// evaluates nothing: a mod loader can bound a script before running it. Per command: a
+// literal, a $variable or a [property] costs nothing; a call costs its function's cost
+// (FuncRef::cost) plus its arguments; {if} its condition and the larger branch; a script
+// function or handler its arguments plus its body, each body bounded once; a message one step,
+// its arguments, and the largest handler or method it can reach, of the object's class, or,
+// for an object computed at run time ({$x hit 3}), of every class; a task's body runs later,
+// on its own count. Unbounded, with the reason and where: a call back to a function on the
+// current path (recursion), a name nothing defines, a native declared cost_unbounded(), a
+// native that takes its arguments raw and declares neither evaluates_once() nor a cost, or a
+// bound past 2^63. The bound holds for the definitions as they stand: a later {func},
+// {extend} or run_autorun can change it. A native that sends messages from C++ counts only
+// its own cost: declare what that costs, or cost_unbounded().
+[[nodiscard]] CostBound cost_bound(const Context& ctx, Symbol function,
+                                   const CheckOptions& options = {},
+                                   std::span<const Array* const> trees = {});
+[[nodiscard]] CostBound cost_bound(const Context& ctx, const Node& command,
+                                   const CheckOptions& options = {},
+                                   std::span<const Array* const> trees = {});
 
 // Writes the report: errors, warnings, the demand report, repeats, then findings, one each.
 // <baker/std_interop.hpp> has to_string(report).

@@ -924,6 +924,10 @@ bool registered_match(const Context::Impl& impl, std::string_view type, Match& m
 
 }  // namespace
 
+bool detail::is_declared(const Overload& o) noexcept {
+    return o.thunk == &call_declared;
+}
+
 std::optional<Str> detail::build_described(Context::Impl& impl, Symbol name,
                                            std::span<const OverloadDescription> overloads,
                                            Vec<detail::Overload>& built,

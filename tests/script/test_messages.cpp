@@ -459,7 +459,7 @@ TEST_CASE("check's sends: every script site, with who sends, in its JSON (1.6)")
     CHECK(report.sends[0].sites[0].line == 2);
     CHECK(report.sends[0].sites[0].by == Symbol("Turret"));
     const test::Json j = parsed(to_json(report));
-    CHECK(j["schema"].string == "baker.check/1.6");
+    CHECK(j["schema"].string == "baker.check/1.7");
     const test::Json& sends = j["sends"];
     REQUIRE(sends.size() == 3);
     CHECK(sends[0]["name"].string == "alarm");
@@ -490,7 +490,7 @@ TEST_CASE("the message registry: add_message, typed handlers, Binder::sends, Con
     ctx.sends("hit");  // a name also sent as a message type is that type's entry
     ok(ctx.eval("{class Turret (@handles alarm tick) (alarm ($l $z) 0) (hit ($p) 0)}"));
     const test::Json j = parsed(reference_json_of(ctx));
-    CHECK(j["schema"].string == "baker.reference/1.7");
+    CHECK(j["schema"].string == "baker.reference/1.8");
     const test::Json& ms = j["messages"];
     std::vector<std::string> names;
     for (const test::Json& m : ms.array) names.push_back(m["name"].string + "/" + m["type"].string);

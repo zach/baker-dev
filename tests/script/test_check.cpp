@@ -320,8 +320,9 @@ TEST_CASE("check's JSON is versioned, sorted, and the same bytes on every run (D
 
     // Without the session, the packs list is empty; an empty report is still a whole one.
     CHECK(to_json(CheckReport{}) ==
-          "{\n  \"schema\": \"baker.check/1.6\",\n  \"passed\": true,\n  \"errors\": [],\n"
-          "  \"warnings\": [],\n  \"demand\": [],\n  \"sends\": [],\n  \"repeats\": [],\n"
+          "{\n  \"schema\": \"baker.check/1.7\",\n  \"passed\": true,\n  \"errors\": [],\n"
+          "  \"warnings\": [],\n  \"demand\": [],\n  \"sends\": [],\n  \"costs\": [],\n  "
+          "\"repeats\": [],\n"
           "  \"findings\": [],\n"
           "  \"load\": [],\n  \"shape_errors\": [],\n  \"shape_warnings\": [],\n"
           "  \"tweak_errors\": [],\n  \"tweak_warnings\": [],\n"

@@ -36,21 +36,22 @@ reads `passed` and shows the lists:
   end. Strings escape `"`, `\`, and control characters (`\n`, `\t`, `\u00XX`); other
   characters are written as they are. Numbers are integers.
 - **Versioning.** `schema` is `baker.check/MAJOR` while the minor version is 0, then
-  `baker.check/MAJOR.MINOR` (now `baker.check/1.6`). A field is only ever added with a new
+  `baker.check/MAJOR.MINOR` (now `baker.check/1.7`). A field is only ever added with a new
   minor version, which old readers can ignore; a field is removed or renamed, or its meaning
   changed, only with a new major version. 1.5 adds no field: a path to metadata is spelled
-  with its sigil, `box.width.@note`, as the data spells it. 1.6 adds `sends`.
+  with its sigil, `box.width.@note`, as the data spells it. 1.6 adds `sends`, 1.7 `costs`.
 
 ## The object
 
 | Field | Type | Contents |
 |---|---|---|
-| `schema` | string | `"baker.check/1.6"` |
+| `schema` | string | `"baker.check/1.7"` |
 | `passed` | boolean | `CheckReport::ok()`: no errors, no load problems, no shape or tweak errors, and, when unresolved calls fail, no unresolved demand (1.1; tweak errors 1.3) |
 | `errors` | list of problems | calls with the wrong arguments for every overload |
 | `warnings` | list of problems | the one-way rule: a harder pack calling a softer one's function (D83); a handler its class's `(@handles ...)` does not list, and a message a class declares that nothing sends ([language](language.md#declaring-the-messages-a-class-handles-handles)) (1.6) |
 | `demand` | list of demands | functions and methods called but not defined, or stubs |
 | `sends` | list of sends | every message the trees send to an object, with each site (1.6) |
+| `costs` | list of costs | under `CheckOptions::costs`, each script function the trees define, with the most steps a call can spend (`cost_bound`); `[]` otherwise (1.7) |
 | `repeats` | list of repeats | subtrees repeated across the trees of one `check` call (D94) |
 | `findings` | list of problems | informational: packs that declare one owner (D94) |
 | `load` | list of problems | what loading the data reported: a file that did not parse, an `#autorun` command that failed. Filled by the host (1.1) |
@@ -95,6 +96,17 @@ object is a named object, one the trees `{new}`, a variable, `$this` or a comman
 |---|---|---|
 | `name` | string | the message sent |
 | `sites` | list | each command, sorted by `file`, `line`, then `by`: `file`, `line`, and `by`, the class whose handler holds it, or the function (`{func}`, `{override}`) whose body does; `""` at a file's top level |
+
+**A cost** (1.7), in the order the trees first define each function, a later definition of
+the same name bounding it:
+
+| Field | Type | Contents |
+|---|---|---|
+| `name` | string | the function (`{func}`, `{override}`) |
+| `file`, `line` | string, integer | where the definition it bounds is, the last in the trees |
+| `bounded` | boolean | whether any call has a bound |
+| `steps` | integer or `null` | the most steps a call with arguments that cost nothing can spend, in the run-time count's units; `null` when unbounded |
+| `why` | object or `null` | when unbounded, the first reason: `code`, `file`, `line` and `message` (`"'fib' calls itself"`), located at the call that gives it |
 
 **A repeat**, in the order `find_repeats` gives (first site, then size, largest first, then
 text):

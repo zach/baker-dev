@@ -802,6 +802,22 @@ budgets on the Context bound it, on one thread or many.
   `cost_unbounded()`, and a raw-argument native that evaluates each argument once
   `evaluates_once()`, so that a bound computed before running (below) is honest. Baker's
   own built-ins declare theirs.
+- **A bound before running.** `baker::cost_bound(ctx, command)` reads a command, or
+  `cost_bound(ctx, name)` a function, against what the Context defines and evaluates
+  nothing: it returns the most steps a run can spend, or that no bound exists and why (a
+  recursion, a name nothing defines, a native that declares none). A mod loader can refuse a
+  handler before running it, or give it a budget it is known to fit:
+
+  ```cpp
+  auto bound = baker::cost_bound(ctx, handler);
+  if (!bound.bounded) return reject_mod(bound.why);   // "'spread' calls itself"
+  if (bound.steps > 5'000) return reject_mod("too much work a frame");
+  ```
+
+  Pass the mod's own trees to bound its functions over the Context's, and
+  `CheckOptions::costs` has `check` list each script function's bound (`cost:` lines, and
+  `costs` in its JSON). Where both apply, the bound is never less than what a run spends,
+  and on code with no `if` it is exactly that.
 - **The step hook.** `set_step_hook(fn, user)` is asked first and may grant more, for a
   time limit (grant 10,000 steps and check the clock each time it is asked) or a sampling
   profiler (read `top_frame()` in it).
