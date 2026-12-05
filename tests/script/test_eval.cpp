@@ -528,6 +528,82 @@ TEST_CASE("an evaluation's own budget nests in the Context's, and is hard (D332)
     ctx.set_step_budget(Context::kUnlimitedSteps);
 }
 
+TEST_CASE("a native's declared cost, and what it spends for its data (D333)") {
+    Context c2;
+    auto r = c2.func("path_find", [](int64_t n) { return n * 2; });
+    REQUIRE(r);
+    r->cost(40);
+    REQUIRE(c2.func("walk", [](Args a) -> Expected<Node> {
+        auto n = a.get<int64_t>(0);
+        if (!n) return Unexpected(std::move(n).error());
+        if (auto spent = a.spend(static_cast<uint64_t>(*n)); !spent)
+            return Unexpected(std::move(spent).error());
+        return Node(*n);
+    }));
+    if constexpr (!kStepBudget) {  // nothing counted, nothing charged (D259)
+        c2.set_step_budget(1);
+        CHECK(ok(c2.eval("{path_find {walk 1000}}")).try_int() == 2000);
+        return;
+    }
+    // A call of a cost-40 native spends 40, and its arguments their own.
+    c2.set_step_budget(1000);
+    CHECK(ok(c2.eval("{path_find {+ 1 2}}")).try_int() == 6);
+    CHECK(c2.steps_left() == 1000 - 41);
+    // A native spends for its data: 1 for the call, then what it says.
+    c2.set_step_budget(1000);
+    CHECK(ok(c2.eval("{walk 300}")).try_int() == 300);
+    CHECK(c2.steps_left() == 1000 - 301);
+    // Spending past the budget fails as a call does: Limit, the budget named, at the call.
+    auto e = c2.eval("{walk 800}", "mod.dta");
+    REQUIRE_FALSE(e);
+    CHECK(e.error().code() == ErrorCode::Limit);
+    CHECK(e.error().message() == "the step budget of 1000 ran out");
+    CHECK(e.error().file() == "mod.dta");
+    CHECK(c2.steps_left() == 0);
+    // A call that costs more than is left fails, and leaves nothing.
+    c2.set_step_budget(30);
+    e = c2.eval("{path_find 1}");
+    REQUIRE_FALSE(e);
+    CHECK(e.error().message() == "the step budget of 30 ran out");
+    CHECK(c2.steps_left() == 0);
+    // ... unless the hook grants enough; it is asked with what is left.
+    struct Seen {
+        uint64_t left = 0;
+    } seen;
+    c2.set_step_hook(
+        [](void* user, Context& c) -> uint64_t {
+            static_cast<Seen*>(user)->left = c.steps_left();
+            return 50;
+        },
+        &seen);
+    c2.set_step_budget(30);
+    CHECK(ok(c2.eval("{path_find 1}")).try_int() == 2);
+    CHECK(seen.left == 30);
+    CHECK(c2.steps_left() == 40);  // 30 + 50 - 40
+    c2.set_step_hook(nullptr);
+    // Within an evaluation's own budget: the cost counts against it, and it is hard.
+    REQUIRE(c2.eval("{func twice () {path_find 1} {path_find 2}}"));
+    c2.set_step_budget(1000);
+    const auto twice = ok(read_string("{twice}", "t.dta"));
+    e = c2.eval((*twice)[0], EvalLimits{.steps = 60});
+    REQUIRE_FALSE(e);
+    CHECK(e.error().message() == "the step budget of 60 ran out");
+    CHECK(c2.steps_left() == 1000 - 60);
+    CHECK(ok(c2.eval((*twice)[0], EvalLimits{.steps = 81})).try_int() == 4);
+    // A script function that replaces the native costs a call again, and run_autorun's
+    // retraction brings the native's cost back with it (D146).
+    auto layer = ok(read_string("{override path_find ($n) $n}", "layer.dta"));
+    CHECK(c2.run_autorun(std::vector<Node>(layer->begin(), layer->end())).empty());
+    c2.set_step_budget(100);
+    CHECK(ok(c2.eval("{path_find 5}")).try_int() == 5);
+    CHECK(c2.steps_left() == 99);
+    CHECK(c2.run_autorun({}).empty());
+    c2.set_step_budget(100);
+    CHECK(ok(c2.eval("{path_find 5}")).try_int() == 10);
+    CHECK(c2.steps_left() == 60);
+    c2.set_step_budget(Context::kUnlimitedSteps);
+}
+
 // --- The operators as a vocabulary: variadic, chained, assigning (D262) ---
 
 TEST_CASE(

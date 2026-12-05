@@ -87,6 +87,9 @@ struct Counters {
     uint64_t self_ns = 0;
 };
 
+// How a function's cost was declared (FuncRef::cost), for the static bound and the reference.
+enum class CostKind : uint8_t { Default, Declared, Unbounded };
+
 struct Function : FuncRecord {
     explicit Function(const Allocator& a) : doc(a), usage(a), overloads(a) {}
 
@@ -96,6 +99,7 @@ struct Function : FuncRecord {
     const void* callable = nullptr;
     uint32_t min_args = 0, max_args = 0;
     uint32_t overload_count = 0;
+    uint32_t cost = 1;  // the steps a call spends (FuncRef::cost): in what was padding
     mutable Counters counters;
 
     // Cold.
@@ -107,6 +111,15 @@ struct Function : FuncRecord {
     Vec<detail::Overload> overloads;
     Symbol file;  // where a script function is defined
     int32_t line = 0;
+    CostKind cost_kind = CostKind::Default;
+    bool evaluates_once = false;  // FuncRef::evaluates_once: each raw argument at most once
+
+    // Back to a call's step, declared nothing: what a script function, or none, costs.
+    void reset_cost() noexcept {
+        cost = 1;
+        cost_kind = CostKind::Default;
+        evaluates_once = false;
+    }
 
     // Copies the hot fields from `overloads`: after every change to it.
     void refresh() noexcept {
@@ -315,8 +328,16 @@ struct Context::Impl {
 
     [[nodiscard]] Expected<Node> eval(const Node& n);
     [[nodiscard]] Expected<Node> call(const Array& command);
-    // The step budget is spent: true if the hook granted more (Context::set_step_hook).
-    bool more_steps();
+    // Fewer than `cost` steps are left: true if the hook granted enough (Context::set_step_hook).
+    bool more_steps(uint64_t cost);
+    // Spends `n` steps for a native (Args::spend): false, with the budget in stopped_budget,
+    // if they are not there.
+    bool spend(uint64_t n) {
+        if (steps < n) [[unlikely]]
+            if (!more_steps(n)) return false;
+        steps -= n;
+        return true;
+    }
     // The call itself. `counted`, if given, receives the counters of what was called.
     [[nodiscard]] Expected<Node> call_body(const Array& command, Counters** counted);
     // A call while profiling or tracing: times it, and reports it to the trace sink.
@@ -513,6 +534,9 @@ struct Context::Impl {
         Vec<detail::Overload> overloads;
         Symbol file;
         int32_t line = 0;
+        uint32_t cost = 1;
+        CostKind cost_kind = CostKind::Default;
+        bool evaluates_once = false;
     };
     struct SavedClass {
         Symbol name;

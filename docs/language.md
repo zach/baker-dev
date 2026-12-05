@@ -1073,6 +1073,16 @@ development and shipping builds alike.
 {if {< $hp 0} {die}}  ; 2 or 3: if, <, and die when it runs
 ```
 
+A native function costs one step a call unless it declares more. One that does the work of
+many calls (a path search, a sort) declares what it costs, and one whose work grows with its
+data charges for it as it goes, so a budget bounds natives as it bounds script:
+
+```cpp
+ctx.func("path_find", &path_find)->cost(40);  // 40 steps a call, plus its arguments'
+// In a native that walks a list: one step an entry, or a Limit error to return.
+if (auto spent = args.spend(entries.size()); !spent) return baker::Unexpected(spent.error());
+```
+
 When the budget runs out, the call that ran out fails with a `Limit` error naming the
 budget, located there, with the script stack:
 

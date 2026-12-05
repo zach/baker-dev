@@ -794,6 +794,14 @@ budgets on the Context bound it, on one thread or many.
   for (const Node& handler : mod_handlers)
       if (auto r = ctx.eval(handler, {.steps = 5'000}); !r) disable_mod(r.error());
   ```
+- **Natives that do more than a call.** A native costs one step unless it says otherwise.
+  Give one that does the work of many calls a cost, `ctx.func("path_find", f)->cost(40)`,
+  and have one that walks data spend as it goes, `args.spend(entries.size())`, which fails
+  with the same Limit error when the budget cannot cover it. A native that calls back into
+  script, or evaluates a raw argument in a loop, spends through those calls already; mark it
+  `cost_unbounded()`, and a raw-argument native that evaluates each argument once
+  `evaluates_once()`, so that a bound computed before running (below) is honest. Baker's
+  own built-ins declare theirs.
 - **The step hook.** `set_step_hook(fn, user)` is asked first and may grant more, for a
   time limit (grant 10,000 steps and check the clock each time it is asked) or a sampling
   profiler (read `top_frame()` in it).
