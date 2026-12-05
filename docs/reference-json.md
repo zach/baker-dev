@@ -1,11 +1,11 @@
-# The vocabulary as JSON: `baker.reference/1.7`, `baker.tweaks/1.6`, `baker.shapes/1.8`
+# The vocabulary as JSON: `baker.reference/1.8`, `baker.tweaks/1.6`, `baker.shapes/1.8`
 
 Three documents describe what a program's data and script may say, for editors, agents,
 and other tools that should not scrape the Markdown reference:
 
 | Document | Written by | Library |
 |---|---|---|
-| `baker.reference/1.7` | `baker::tools::write_reference_json(ctx, sink, &session)` | `baker::tools` |
+| `baker.reference/1.8` | `baker::tools::write_reference_json(ctx, sink, &session)` | `baker::tools` |
 | `baker.tweaks/1.6` | `baker::write_json(registry, sink)` | `baker::data` |
 | `baker.shapes/1.8` | `baker::shape::write_json(shapes, sink)` | `baker::shape` |
 
@@ -29,11 +29,11 @@ They follow [`check`'s rules](check-json.md#stability):
   or changed only with a new major version.
 - **Numbers.** Ranges and steps are written as Baker prints floats (`0.5`, `10.0`).
 
-## `baker.reference/1.7`
+## `baker.reference/1.8`
 
 | Field | Contents |
 |---|---|
-| `schema` | `"baker.reference/1.7"` |
+| `schema` | `"baker.reference/1.8"` |
 | `functions` | every function with at least one overload |
 | `types` | every native type made known to the Context |
 | `script_classes` | classes only script defined (`{class Name ...}` with no native type) |
@@ -53,6 +53,11 @@ They follow [`check`'s rules](check-json.md#stability):
 - `usage`: how a special form is written, one string a form, the whole call
   (`"{wait_for seconds}"`); `[]` for a function whose parameters say it (1.6).
 - `file` and `line`: where a script function is defined; `""` and `0` for a native one.
+- `cost`: a native's declared cost in steps (`FuncRef::cost`), or `null` when it declares
+  itself unbounded (`FuncRef::cost_unbounded`); absent for the default, one step a call
+  (1.8).
+- `evaluates_once`: `true` when a native that takes raw arguments declares it evaluates
+  each at most once (`FuncRef::evaluates_once`); absent otherwise (1.8).
 - `overloads`. Each overload has:
   - `params`, each with `type`, `kind` (`"value"`, `"raw"`, `"optional"` or `"rest"`),
     `raw` (passed unevaluated) and `values`: Baker's type of each value the parameter reads,
@@ -73,6 +78,9 @@ editor, a CI job) can register each function from its overloads with
   holds its `type`, `kind` and `raw`, written as the reference writes them.
 - `check` then counts arguments and checks literal argument types as it would against the
   game's own functions. A stub stays a stub when its status is set on the returned `FuncRef`.
+- Set `cost`, `cost_unbounded()` and `evaluates_once()` on the returned `FuncRef` as the
+  reference gives them, and `cost_bound` bounds script against the game's natives as the
+  game itself would (1.8).
 - A declared function has no body: calling it fails.
 - The types `declare` can check are Baker's own (`int` and the other integer names, `float`,
   `float32`, `bool`, `symbol`, `string`, `name`, `array`, `value`, `unevaluated`,

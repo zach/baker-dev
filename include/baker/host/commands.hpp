@@ -7,7 +7,7 @@
 // The kit's flags begin --baker-, so they never take a name the game's own flags use; any
 // other flag is the game's.
 //
-//   check [--baker-strict-views]   baker.check/1.6 JSON; exit 1 on an error, a load
+//   check [--baker-strict-views]   baker.check/1.7 JSON; exit 1 on an error, a load
 //                                  problem, a shape error, a missing asset, or a call to an
 //                                  undefined function; a view the game compiled against another
 //                                  layout of its shape is a shape warning, and with

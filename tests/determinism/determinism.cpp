@@ -22,6 +22,7 @@
 #include <baker/allocator.hpp>
 #include <baker/config.hpp>
 #include <baker/object.hpp>
+#include <baker/parse.hpp>
 #include <baker/repeats.hpp>
 #include <baker/script.hpp>
 #include <baker/std_interop.hpp>
@@ -259,20 +260,21 @@ std::string run(const baker::Allocator& alloc) {
     if (!ctx.func("half", [](float v) { return v * 0.5f; })) return "cannot bind half";
     if (!ctx.func("scale", [](double a, double b) { return a * b; })) return "cannot bind scale";
     if (!ctx.func("spawn_fx", [](baker::Symbol s) { return s; })) return "cannot bind spawn_fx";
-    if (!ctx.func("log", [&out](baker::Args a) {
-            out += "log:";
-            for (size_t i = 0; i < a.size(); ++i) {
-                auto v = a.eval(i);
-                out += ' ';
-                if (v)
-                    append_node(out, *v);
-                else
-                    append_error(out, v.error());
-            }
-            out += '\n';
-            return baker::Node(int64_t{0});
-        }))
-        return "cannot bind log";
+    auto log = ctx.func("log", [&out](baker::Args a) {
+        out += "log:";
+        for (size_t i = 0; i < a.size(); ++i) {
+            auto v = a.eval(i);
+            out += ' ';
+            if (v)
+                append_node(out, *v);
+            else
+                append_error(out, v.error());
+        }
+        out += '\n';
+        return baker::Node(int64_t{0});
+    });
+    if (!log) return "cannot bind log";
+    log->evaluates_once();
     if (!baker::tools::bind_config_tools(ctx, cfg)) return "cannot bind the config tools";
 
     // The data, merged.
@@ -303,16 +305,35 @@ std::string run(const baker::Allocator& alloc) {
         out += '\n';
     }
 
-    // Script.
+    // Script. Each form's static bound (cost_bound) and what it spent: never more, and on
+    // straight-line code that runs to the end, the same (D334).
     out += "== eval\n";
     for (const std::string_view form : kForms) {
         out += "> ";
         out += form;
         out += "\n";
-        if (auto r = ctx.eval(form, "corpus.dta"))
+        auto tree = baker::read_string(form, "corpus.dta");
+        if (!tree) return "cannot read a form";
+        const baker::Node& node = (**tree)[0];
+        const baker::CostBound bound = baker::cost_bound(ctx, node);
+        constexpr uint64_t kLarge = 1'000'000'000;
+        ctx.set_step_budget(kLarge);
+        auto r = ctx.eval(node);
+        const uint64_t spent = kLarge - ctx.steps_left();
+        ctx.set_step_budget(baker::Context::kUnlimitedSteps);
+        if (r)
             append_node(out, *r);
         else
             append_error(out, r.error());
+        out += "\nbound ";
+        out += bound.bounded ? std::to_string(bound.steps) : std::string("none");
+        if constexpr (baker::kStepBudget) {
+            out += ", spent " + std::to_string(spent);
+            const bool straight = form.find("fib") == std::string_view::npos &&
+                                  form.find("{if") == std::string_view::npos;
+            if (bound.bounded && (spent > bound.steps || (straight && r && spent != bound.steps)))
+                out += " MISMATCH";
+        }
         out += '\n';
     }
     {
@@ -429,6 +450,12 @@ int main(int argc, char** argv) {
         const size_t from = at > 80 ? at - 80 : 0;
         std::fprintf(stderr, "the two passes differ at byte %zu:\n--- first\n%s\n--- second\n%s\n",
                      at, first.substr(from, 240).c_str(), second.substr(from, 240).c_str());
+        return 1;
+    }
+    if (const size_t at = first.find(" MISMATCH"); at != std::string::npos) {
+        const size_t from = first.rfind("\n> ", at);
+        std::fprintf(stderr, "a form spent more than its bound, or not its exact bound:\n%s\n",
+                     first.substr(from == std::string::npos ? 0 : from, at - from + 9).c_str());
         return 1;
     }
     std::printf("%s: %zu bytes, the same in both passes\n", argv[1], first.size());

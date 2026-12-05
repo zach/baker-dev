@@ -1091,6 +1091,23 @@ baker: the step budget of 500 ran out  (mod.dta:7)
   in {fib}  (mod.dta:7)
 ```
 
+The same units bound script before it runs. `baker::cost_bound(ctx, command)` reads a
+command against what the Context defines, evaluating nothing, and returns the most steps it
+can spend: a call costs its function's cost plus its arguments, an `if` its condition and the
+larger branch, a script function its body (each body bounded once), and a message one step
+and the largest handler it can reach. A recursion, a name nothing defines, or a native that
+declares no bound makes the result unbounded, with the reason and where:
+
+```dta
+{func area ($w $h) {* $w $h}}
+{+ {area 2 3} 1}      ; bound 3: +, area, *
+{func fib ($n) {if {< $n 2} $n {+ {fib {- $n 1}} {fib {- $n 2}}}}}
+{fib 20}              ; unbounded: 'fib' calls itself
+```
+
+A task's body is not counted: it runs later, on its own steps. The bound holds for the
+definitions as they stand, so take it again after loading more script.
+
 ### Checking before running
 
 `baker::check(tree, ctx)` walks data without evaluating anything and reports every call

@@ -403,6 +403,12 @@ void check(std::span<const Array* const> trees, const Context& ctx, CheckReport&
     for (const Checker::SendBuild& sd : b.sends)
         sends.push_back({sd.name, List<CheckReport::SendSite>(sd.sites)});
     report.sends = List<CheckReport::Send>(sends);
+    // Each script function's bound (D334), after the ones an earlier call found.
+    if (options.costs) {
+        Vec<CheckReport::Cost> costs(report.costs.begin(), report.costs.end());
+        collect_costs(ctx.impl(), trees, options, costs);
+        report.costs = List<CheckReport::Cost>(costs);
+    }
 
     // Repetition, across this call's trees (D94).
     const List<Repeat> found = find_repeats(trees, options.repeats);
@@ -527,6 +533,14 @@ void write(const CheckReport& report, TextSink text) {
         out += "\n";
     }
     for (const Error& f : report.findings) out += "finding: " + Str(baker::to_string(f)) + "\n";
+    for (const CheckReport::Cost& c : report.costs) {
+        out += "cost: " + quoted(c.name) + " (" + Str(c.file.str()) + ":" +
+               detail::decimal(c.line) + "): ";
+        if (c.bound.bounded)
+            out += "at most " + detail::decimal(static_cast<int64_t>(c.bound.steps)) + " steps\n";
+        else
+            out += "unbounded: " + Str(baker::to_string(c.bound.why)) + "\n";
+    }
     text(out);
 }
 

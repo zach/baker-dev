@@ -12865,3 +12865,97 @@ charges for its data as it goes, and the static bound (D334) reads the same decl
 - **Docs.** `docs/language.md` ("Steps": natives' costs and `spend`), `docs/cookbook.md`
   ("Budgets for script you did not write": natives that do more than a call), and the
   budget's block in `script.hpp`.
+
+## D334. `cost_bound`: the most steps a call can spend, before it runs
+
+*Step 5 of `dev/requirements-0003-0005.md` (note 0003, §1.3; owner's answers Q1, Q3, Q4): a
+host that loads script it did not write (a mod, user content, an authoring tool's preview)
+could bound it only by running it under a budget. Now it can read the script first and learn
+the most steps any run can spend, in the run-time count's own units, or that no bound exists
+and why.*
+
+- **The API, as the note designs it, beside `check` in `baker::script`** (Q4).
+  `struct CostBound { bool bounded; uint64_t steps; Error why; }` and
+  `cost_bound(ctx, function | command, options = {}, trees = {})`. It reads what `check`
+  reads (the Context's registrations, the trees' `{func}`, `{override}`, `{class}`,
+  `{extend}` and `{new}` over them, and the session's `#shape` forms from `options.packs`)
+  and evaluates nothing. `src/script/cost.cpp`, tool code a game that never calls it does
+  not link.
+- **What it charges is what `call_body` charges, where it charges it** (D333): a call its
+  function's cost plus its arguments; a literal, `$var` or `[property]` nothing; `{if}` its
+  cost, its condition and the larger branch; `{do}` its bindings' values and its body;
+  `{func}`, `{override}`, `{class}`, `{extend}` their cost (a body is not run); `{new}` the
+  parameter values; a script function 1, its arguments and its body; a message 1, its
+  arguments and the largest handler or native method it can reach: the named object's class,
+  its bases and its method, or, for an object computed at run time, every handler and method
+  of that name in the Context and the trees. `get`, `set`, `type` and `name`, which every
+  object answers, count their arguments. A Scheduler's `delay_task`, `interp_task` and
+  `thread_task` count their evaluated arguments, not the body, which runs in later ticks on
+  its own count (they are found by the Scheduler's type, so the method table carries no flag
+  for it).
+- **Each body is bounded once**, memoized by its definition array; a body already on the
+  path is recursion. Sums saturate at 2^63 and read as unbounded.
+- **Unbounded, with the first reason, located at the call that gives it:** "'fib' calls
+  itself" (", through 'pong', 'relay'" for mutual recursion); "'x' is not defined" (code
+  `not_found`, as `check` lists it in demand); "'x' declares no bound
+  (FuncRef::cost_unbounded)"; "'x' takes its arguments unevaluated and declares no bound
+  (FuncRef::evaluates_once, FuncRef::cost)" for a native with a raw parameter, or a rest it
+  reads through `Args`, that declares neither (Q3). A function declared with
+  `Context::declare` evaluates its rest before its body, so its rest is not raw. The reason
+  is `Limit` otherwise. The text is built only when the walk fails.
+- **`CheckOptions::costs`** has `check` list each script function the trees define
+  (`CheckReport::Cost{name, file, line, bound}`), in the order the trees first define them;
+  file and line are the definition the bound reads, the last one. One walker serves the
+  whole report, so a body shared by many functions is walked once. The text report adds
+  `cost: 'name' (file:line): at most N steps` or `... unbounded: <why>`.
+- **Check's JSON is 1.7, the reference 1.8.** The note named 1.6 and 1.7; D329 took those
+  for `sends` and the message registry, so these are the next. Check adds `costs`
+  (`name`, `file`, `line`, `bounded`, `steps` or null, `why` null or `{code, file, line,
+  message}`), `[]` without the option. A reference function adds `"cost": N` for a declared
+  cost, `null` for `cost_unbounded`, absent for the default, as the note says.
+- **Decided where the note was silent: the reference also writes `"evaluates_once": true`.**
+  The note's purpose for the reference fields is that a tool which declares the game's
+  functions from it bounds as the game does; without `evaluates_once`, every raw native the
+  game declares once-only (Baker's own `if`, `set`, `and`, ... and any host's) would read
+  unbounded in the tool. A test declares three natives from the reference and gets the
+  game's bounds.
+- **Not done: `MethodRef::evaluates_once`.** A native method with a raw parameter reads
+  unbounded, with the reason, as D333 left `MethodRef::cost` until a host asks.
+- **The bound against the count.** `tests/script/test_cost_bound.cpp` runs each kind of
+  node, natives of each kind, recursion (direct, mutual), an unknown name, a 34-deep chain
+  past 2^63, messages to a known class and a computed object, the trees over the Context, the
+  reference round trip, and `check`'s costs in text and JSON. On every straight-line form the
+  bound is checked equal to what a run spends (under `kStepBudget`). The stacks' metric
+  forms (`stacks/*/metrics/*.dta`, each `(pass {...})`) are each bounded and run: the
+  bound is exactly what each spends; one that calls a game's own native, which the test's
+  Context lacks, reads unbounded as `not_found`. The determinism corpus now bounds every
+  form before evaluating it and writes `bound N, spent M` to its transcript; the program
+  fails if a form spends more than its bound, or a form with no `if` and no recursion that
+  runs to its end spends other than its bound (all 62 forms: every bounded one is exact,
+  `{fib 20}` and `{not_written_yet 1}` unbounded). Its `log` native declares
+  `evaluates_once()`.
+- **Shipping and determinism.** `cost_bound` works in shipping, reads only registration
+  data and the trees, and walks in definition order, so the bound and the first reason are
+  the same on every platform and every layout (the corpus's transcript holds them).
+- **Costs.** `tools/count_instructions.py` against D333 (45a46af), release, this machine:
+
+  | case | D333 | D334 | change |
+  |---|---:|---:|---:|
+  | call | 332.0 | 362.0 | +9.04% |
+  | message | 136.0 | 136.0 | 0 |
+  | frame | 200.0 | 200.0 | +0.02% |
+  | check | 3,935,476.3 | 3,934,519.2 | −0.02% |
+  | script_check | 1,906,052.8 | 1,914,011.1 | +0.42% |
+
+  The library's call path did not change, and `call` was counted by function (cachegrind,
+  200,000 calls): `Context::Impl::call` is 24,800,124 on both sides; the difference is in
+  the driver's own translation unit, whose native thunk (`describe_native<...>::_FUN`) now
+  calls `Args::read_into<long>` for both arguments where it inlined one (thunk 15,400,077 →
+  12,000,060, `read_into` 9,400,047 → 18,800,094). It is the flip D329 recorded the other
+  way (361 → 331): new declarations in `script.hpp` move GCC's inlining in a TU that
+  includes it. `script_check` grows about 8,000 instructions a check (0.4%), the report's
+  new list and the option's test; `check` and the rest are within noise.
+- **Docs.** `docs/language.md` ("Steps": the bound before running), `docs/cookbook.md`
+  ("Budgets for script you did not write": a bound before running), `docs/check-json.md`
+  (1.7, `costs`), `docs/reference-json.md` (1.8, `cost` and `evaluates_once`, and declaring
+  them in a tool), and `cost_bound`'s block in `script.hpp`.

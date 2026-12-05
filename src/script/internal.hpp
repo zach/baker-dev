@@ -606,7 +606,14 @@ private:
     Context::Impl::StepScope scope_{};
 };
 
+// CheckOptions::costs: each script function the trees define, with its bound (cost.cpp).
+void collect_costs(Context::Impl& impl, std::span<const Array* const> trees,
+                   const CheckOptions& options, Vec<CheckReport::Cost>& out);
+
 namespace detail {
+// Whether `o` is a declared function's (Context::declare), whose arguments, when none is
+// raw, are evaluated once before its body: a rest included.
+[[nodiscard]] bool is_declared(const Overload& o) noexcept;
 // Builds each overload of `name` from its description into `built`; why not, if one cannot
 // be, and then `built` is not to be added. Context::declare's, and baker::tools'
 // declare_type's.

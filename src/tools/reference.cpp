@@ -84,7 +84,7 @@ void json_defines(Str& out, const LoadSession* session) {
 }  // namespace
 
 void write_json(const CheckReport& report, TextSink text, const LoadSession* packs) {
-    Str out = "{\n  \"schema\": \"baker.check/1.6\",\n";
+    Str out = "{\n  \"schema\": \"baker.check/1.7\",\n";
     out += Str("  \"passed\": ") + (report.ok() ? "true" : "false") + ",\n";
     json_errors(out, "errors", report.errors);
     out += ",\n";
@@ -137,6 +137,33 @@ void write_json(const CheckReport& report, TextSink text, const LoadSession* pac
         out += "]}";
     }
     out += sends.empty() ? "],\n" : "\n  ],\n";
+
+    // Costs (1.7): under CheckOptions::costs, each script function's bound, in the order
+    // the trees define them.
+    out += "  \"costs\": [";
+    for (size_t i = 0; i < report.costs.size(); ++i) {
+        const CheckReport::Cost& c = report.costs[i];
+        out += i ? ",\n    {\"name\": " : "\n    {\"name\": ";
+        json_string(out, c.name.str());
+        out += ", \"file\": ";
+        json_string(out, c.file.str());
+        out += ", \"line\": " + detail::decimal(c.line);
+        out += Str(", \"bounded\": ") + (c.bound.bounded ? "true" : "false") + ", \"steps\": ";
+        out += c.bound.bounded ? detail::decimal(static_cast<int64_t>(c.bound.steps)) : Str("null");
+        out += ", \"why\": ";
+        if (c.bound.bounded) {
+            out += "null}";
+            continue;
+        }
+        out += "{\"code\": ";
+        json_string(out, error_code_name(c.bound.why.code()));
+        out += ", \"file\": ";
+        json_string(out, c.bound.why.file().str());
+        out += ", \"line\": " + detail::decimal(c.bound.why.line()) + ", \"message\": ";
+        json_string(out, c.bound.why.message());
+        out += "}}";
+    }
+    out += report.costs.empty() ? "],\n" : "\n  ],\n";
 
     // Repeats: in find_repeats' order, which depends only on the data.
     out += "  \"repeats\": [";
@@ -435,7 +462,7 @@ Str reference_text(const Context& ctx, const LoadSession* packs) {
     return out;
 }
 
-// --- The reference as JSON (baker.reference/1.7, docs/reference-json.md) ---
+// --- The reference as JSON (baker.reference/1.8, docs/reference-json.md) ---
 
 const char* param_kind_name(detail::ParamKind k) {
     switch (k) {
@@ -510,7 +537,7 @@ void json_status(Str& out, Status status, Symbol replacement, std::string_view d
 
 Str reference_json(const Context& ctx, const LoadSession* packs) {
     const Context::Impl& impl = ctx.impl();
-    Str out = "{\n  \"schema\": \"baker.reference/1.7\",\n  \"functions\": [";
+    Str out = "{\n  \"schema\": \"baker.reference/1.8\",\n  \"functions\": [";
     Vec<const Function*> fs;
     for (const auto& f : impl.functions)
         if (!f->overloads.empty()) fs.push_back(f.get());
@@ -537,6 +564,13 @@ Str reference_json(const Context& ctx, const LoadSession* packs) {
         out += "], \"file\": ";
         json_string(out, f.file.str());
         out += ", \"line\": " + detail::decimal(f.line) + ", ";
+        // A native's declared cost (1.8): its steps, null for cost_unbounded, absent for the
+        // default; and evaluates_once when declared.
+        if (f.cost_kind == CostKind::Declared)
+            out += "\"cost\": " + detail::decimal(static_cast<int64_t>(f.cost)) + ", ";
+        else if (f.cost_kind == CostKind::Unbounded)
+            out += "\"cost\": null, ";
+        if (f.evaluates_once) out += "\"evaluates_once\": true, ";
         json_overloads(out, f.overloads);
         out += '}';
     }

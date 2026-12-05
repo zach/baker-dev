@@ -1740,7 +1740,7 @@ int run_command(const CommandLine& line, const CommandHooks& hooks) {
 
 std::string_view command_help() noexcept {
     return "The kit's flags begin --baker-; any other flag is the game's.\n"
-           "  check [--baker-strict-views]   baker.check/1.6 JSON; exit 1 on an error, a load\n"
+           "  check [--baker-strict-views]   baker.check/1.7 JSON; exit 1 on an error, a load\n"
            "                                 problem, a shape error, a missing asset, or an\n"
            "                                 undefined function;\n"
            "                                 --baker-strict-views: a compiled view's drift too\n"
