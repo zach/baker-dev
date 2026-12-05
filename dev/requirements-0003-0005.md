@@ -603,6 +603,21 @@ Each is one decision; the recommended option is first.
   - *Only declarations in the stack's base layer:* simplest to reason about; a pack cannot
     add a whole field for its own new shapes.
 
+### The owner's answers (2026-12-05)
+
+- **Q1:** a call, plus a native's declared cost; reads stay free.
+- **Q2:** opt-in, `EvalLimits::atomic`.
+- **Q3:** a native taking raw arguments is unbounded unless it declares `evaluates_once()`
+  or a cost.
+- **Q4:** `cost_bound` beside `check`, in `baker::script`.
+- **Q5:** both findings are warnings.
+- **Q6:** a registry of message types (`add_message<M>()`, also filled by `on<M>`), plus
+  optional `Binder<T>::sends<M>()` and `ctx.sends("name")`.
+- **Q7:** a host-kit command, `messages NAME`, beside the JSON: what handles and what sends
+  one message, as text or `--baker-json`. It joins step 2.
+- **Q8:** `(@whole)` metadata on any field type.
+- **Q9:** a declaration governs the layers above the one that declares it, and scratch.
+
 ## 5. Order of work and size
 
 Each step is one branch, committed green, with its D-entry and numbers. Sizes are rough:
@@ -611,7 +626,7 @@ small is a day or less, medium a few days.
 | Step | Note | What | Size |
 |---|---|---|---|
 | 1 | 0004 | `(@handles ...)` in `{class}`/`{extend}`, stored, skipped by dispatch; check's first finding | small |
-| 2 | 0004 | message registry, `sends`; script senders in check; the second finding; reference 1.7 and check JSON 1.6; declaring from the reference | medium |
+| 2 | 0004 | message registry, `sends`; script senders in check; the second finding; reference 1.7 and check JSON 1.6; the kit's `messages NAME` | medium |
 | 3 | 0003 | the error names the budget; `EvalLimits::steps` on `eval`, `run`, `eval_request`; reply 1.3 | small |
 | 4 | 0003 | declared native costs and `Args::spend`, the check after the lookup; instruction counts | small |
 | 5 | 0003 | `cost_bound`, `costs` in check, costs in the reference; the bound-against-count test | medium |
