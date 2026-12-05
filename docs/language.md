@@ -980,9 +980,18 @@ derives from. Any other `@` array in a class (a `(@note ...)`) is skipped.
 warning: baker: Turret handles 'damge', which its (@handles ...) does not list  (turret.dta:3)
 ```
 
-It is a warning, not an error: a handler too many is not a broken program. A class with no
-`(@handles ...)` behaves as before and gets no warning, so a project can declare one class at
-a time. `check` holds the handlers written in the trees it is given to the declarations in
+`check` also warns at a declared message that nothing sends, at its `(@handles ...)`: no
+script command sends it, and C++ does not say it does. C++ says so by registering the message
+type (`ctx.add_message<M>()`, or binding a typed handler), a type's `Binder<T>::sends`, or the
+host's `ctx.sends("name")` ([who sends](cookbook.md#events-in-data-who-handles-and-who-sends)):
+
+```
+warning: baker: Turret declares it handles 'overheat', which nothing sends: no script sends it, no C++ message type is named so, and no type declares it sends it  (turret.dta:6)
+```
+
+Both are warnings, not errors: a handler too many is not a broken program. A class with no
+`(@handles ...)` behaves as before and gets neither, so a project can declare one class at a
+time. `check` holds the handlers written in the trees it is given to the declarations in
 those trees and in the classes the Context already has.
 
 A command sent to a destroyed object is a clean error: Contexts refer to objects by salted

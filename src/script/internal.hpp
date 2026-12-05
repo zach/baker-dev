@@ -34,6 +34,13 @@ struct MessageEntry {
     Shared callable;
 };
 
+// A message a type sends from C++ (Binder::sends): cold, for check and the reference.
+struct SentMessage {
+    Symbol name;
+    std::string_view type;  // the C++ message type; empty for an untyped name
+    std::span<const ParamInfo> fields;
+};
+
 struct PropertyEntry {
     Symbol name;
     std::string_view type;
@@ -57,6 +64,7 @@ struct TypeRecord {
     Vec<MethodEntry> methods;      // sorted by symbol identity, for binary search
     Vec<MessageEntry> messages;    // sorted by key; a type has few
     Vec<PropertyEntry> properties;
+    Vec<SentMessage> sends;         // Binder::sends, its bases' included; never read by dispatch
     CreateObject create = nullptr;  // for {new}; null if T is not default-constructible
     DestroyObject destroy = nullptr;
     Str error;  // a binding mistake, reported when T is first added
@@ -146,6 +154,15 @@ struct ScriptClass {
 struct Global {
     Symbol name;
     Str doc;
+};
+
+// A message C++ sends, as the registry lists it (Context::Impl::message_list): one entry per
+// name and C++ message type, or per name for one sent untyped.
+struct MessageInfo {
+    Symbol name;
+    std::string_view type;  // the C++ message type; empty for an untyped name
+    std::span<const detail::ParamInfo> fields;
+    std::string_view doc;  // add_message's
 };
 
 // "(int float)", as the reference and messages write a signature.
@@ -361,6 +378,14 @@ struct Context::Impl {
     // The script handler `method` sent to the object in `s` reaches, if any (D50).
     [[nodiscard]] const ScriptClass::Handler* handler_for(const Slot& s, Symbol method) const;
     [[nodiscard]] const detail::TypeRecord* type_named(Symbol name) const noexcept;
+    // The message registry (D329): add_message's, every known type's typed handlers and
+    // Binder::sends, and the host's sends(), sorted by name, then type. Cold: check, the
+    // reference and the kit read it, never dispatch.
+    [[nodiscard]] Vec<MessageInfo> message_list() const;
+    // Whether class `cls` (a {class}, or a bound type) lists `name`: its (@handles ...), or
+    // for a bound type a typed handler, or the same of a base. Whether it declares at all is
+    // its own forms' (ScriptClass::declares).
+    [[nodiscard]] bool lists(Symbol cls, Symbol name) const;
     // The name a type goes by in messages: a script class's, else the native type's.
     [[nodiscard]] Str class_name(const Slot& s) const;
 
@@ -402,6 +427,15 @@ struct Context::Impl {
             if (n == name) return type;
         return {};
     }
+    // The message registry's own entries (D329): add_message's, and the host's sends().
+    struct MessageRecord {
+        Symbol name;
+        std::string_view type;
+        std::span<const detail::ParamInfo> fields;
+        Str doc;
+    };
+    Vec<MessageRecord> messages{alloc};
+    Vec<Symbol> host_sends{alloc};
     Vec<Own<ScriptClass>> classes{alloc};
     Vec<ScriptClass*> class_by_name{alloc};  // by Symbol::index()
     // Bit per Symbol::index(): some {class} has a handler of that name. The usual answer
