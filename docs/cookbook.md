@@ -970,6 +970,56 @@ frames. Other threads may read, on these terms:
   that thread's stack size ([Budgets for script you did not
   write](#budgets-for-script-you-did-not-write)).
 
+### Many Configs, one owner each
+
+A batch simulation, a server hosting many sessions, or a tool that checks many projects at
+once keeps a Config and a Context per worker, each made, changed, read and destroyed on its
+worker's thread, all running at once. That is safe, and it adds no lock to any lookup (D327).
+The workers share only what is process-wide:
+
+- **The symbol table.** Any thread interns, and finding a name takes no lock; a name new to
+  the process takes the table's lock once. Workers that load the same stack find its names
+  already made after the first has. A load's `ParseLimits::max_new_symbols` counts names new
+  to the process, so what the other workers interned first counts as known.
+- **The default allocator**, which symbols, bound types and some small trees come from on
+  every thread. A replacement (`set_default_allocator`) must be thread-safe, and is set
+  before the first Baker call, so before the workers start.
+- **The hooks**, `set_fatal_handler` and `set_symbol_collision_handler`: set them before
+  starting the workers. A handler runs on the thread that failed, so it must be safe on any.
+- **Bound types' records** (`Object<T>`): built once, by the first thread that uses T, and
+  only read after. An object belongs to one Context.
+
+Everything else belongs to one owner: a Config's layers, sessions, macros, packs and trees; a
+Context's functions, variables, classes, Scheduler, budgets and sinks. The host's part:
+
+- **Give each Config its own `TweakRegistry`, or none.** `ConfigOptions::tweaks` defaults to
+  `TweakRegistry::global()`, and two Configs bound to one registry race on it and on its
+  tweaks. Make each worker's tweaks in its registry:
+
+  ```cpp
+  baker::TweakRegistry registry;  // the worker's own
+  baker::Tweak<float> gravity{"world.gravity", 9.8f, {}, registry};
+  baker::Config cfg({.tweaks = &registry});  // or .tweaks = nullptr for no tweaks
+  ```
+
+- **With plain reference counts** (`BAKER_ATOMIC_REFCOUNT` off), **no tree crosses
+  threads**: each worker loads its own. With the default atomic counts, workers may read a
+  shared tree as above.
+- **Files that are written are one worker's.** Workers that share a `cache_dir`, or write
+  back to the same files, overwrite each other's writes: give each its own cache directory,
+  or build the caches before the workers start. Reading the same files is safe.
+- **A Context lives on one thread.** The first Context made on a thread is that thread's
+  fallback for a typed lookup (`find_int`, `get<T>`) of a value that is a command. Destroyed
+  on another thread, it leaves that fallback pointing at nothing.
+- **Several Contexts on one thread** each run their own script: every call into a Context
+  (`eval`, `run`, `call`, a message to a script handler, a script task) makes it the
+  current one until the call returns, so a native of one may call into another. Outside any
+  call, a typed lookup evaluates in the thread's first Context; name another with
+  `baker::Context::Scope scope(ctx);`. Each Context counts its stack budget from its own
+  outermost call, so one called from another's native adds to the stack the caller used:
+  keep the budgets' sum under the thread's stack.
+- **One console per port**: each `baker::host::Console` listens on its own.
+
 ## Agreeing on the data: lockstep, replays, saves
 
 Peers in a lockstep match send only their inputs and each computes the outcome, so they
