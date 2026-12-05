@@ -388,6 +388,32 @@ struct Context::Impl {
     void note_class(Symbol name);
     // Restores what the last run_autorun's commands changed, newest first.
     void retract_autorun();
+    // A function's or a class's state, to restore (run_autorun, an atomic evaluation).
+    struct SavedFunction;
+    struct SavedClass;
+    [[nodiscard]] SavedFunction save_function(Symbol name) const;
+    [[nodiscard]] SavedClass save_class(Symbol name) const;
+    void restore(SavedFunction& s);
+    void restore(SavedClass& s, bool remove_new);
+
+    // --- The journal of an atomic evaluation (EvalLimits::atomic, D335). Each note_ is
+    // called only while `journaling`, before the change it records. ---
+    // Where the journal and what it reaches stood when an atomic evaluation began.
+    struct JournalMark {
+        size_t journal, deferred, functions, classes, saved;
+    };
+    [[nodiscard]] JournalMark open_journal();
+    // Ends the innermost atomic evaluation: on failure, undoes its changes, newest first;
+    // when the outermost succeeds, applies what waited for it and forgets the journal.
+    void close_journal(const JournalMark& m, bool ok);
+    // An atomic evaluation of `nodes` (one node for eval).
+    [[nodiscard]] Expected<Node> run_atomic(std::span<const Node> nodes);
+    void note_cell(Node* cell);
+    void note_param(ObjectBase& object, Symbol name);
+    void note_made(ObjectHandle h);
+    void note_spawn(Scheduler& s, TaskHandle task);
+    void note_cancel(Scheduler& s, TaskHandle task);
+    void note_rollback(Args::Rollback undo, void* user);
     // Deletes an object {new} made: its type knows its size.
     void destroy_owned(ObjectBase* object) noexcept { object->type().destroy(alloc, object); }
     [[nodiscard]] Expected<Node> send(ObjectHandle target, const Array& command,
@@ -543,10 +569,36 @@ struct Context::Impl {
         Vec<ScriptClass::Handler> handlers;
         Vec<Symbol> handles;
         bool declares = false;
+        bool existed = false;  // false: no class of that name before
     };
     Vec<SavedFunction> autorun_functions{alloc};
     Vec<SavedClass> autorun_classes{alloc};
     bool in_autorun = false;
+
+    // The open atomic evaluations' journal, oldest first (D335). Kept warm: an atomic
+    // evaluation that changes no more than the last one allocates nothing.
+    struct Undo {
+        enum class Kind : uint8_t { Cell, Param, Made, Function, Class, Spawn, Cancel, Native };
+        Kind kind = Kind::Cell;
+        bool existed = false;            // Param: the object had the parameter
+        uint32_t index = 0;              // Function, Class: into journal_functions, journal_classes
+        size_t bound = SIZE_MAX;         // Cell: the `saved` entry of the call's binding it wrote
+        Node* cell = nullptr;            // Cell
+        ObjectHandle object;             // Param, Made
+        Symbol name;                     // Param
+        Node old;                        // Cell, Param: the value it replaced
+        Scheduler* scheduler = nullptr;  // Spawn, Cancel
+        TaskHandle task;                 // Spawn, Cancel
+        Args::Rollback rollback = nullptr;  // Native
+        void* user = nullptr;               // Native
+    };
+    Vec<Undo> journal{alloc};
+    Vec<SavedFunction> journal_functions{alloc};
+    Vec<SavedClass> journal_classes{alloc};
+    // Classes an undo removed: kept while a call may still be running from them.
+    Vec<Own<ScriptClass>> retired_classes{alloc};
+    uint32_t journaling = 0;   // atomic evaluations open
+    size_t journal_saved = 0;  // the outermost's mark in `saved`
 
     // Context::call's commands, {object method args...}, one for each argument count up
     // to a message's most fields, reused while nothing else holds them: a C++ call into

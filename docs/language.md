@@ -1108,6 +1108,22 @@ declares no bound makes the result unbounded, with the reason and where:
 A task's body is not counted: it runs later, on its own steps. The bound holds for the
 definitions as they stand, so take it again after loading more script.
 
+An evaluation the host runs atomically (`ctx.eval(node, {.atomic = true})`) is all or
+nothing: when it fails, by running out of steps or with any other error, its changes are
+undone, newest first. Stores to variables come back, except those of a call's own
+parameters and `{do}` bindings, which end with the call anyway; so do parameters set on
+objects, objects `{new}` made (removed) and objects `{delete}` asked for (kept), functions
+and classes defined or extended, and tasks spawned (cancelled). A task the evaluation
+cancels is cancelled when it succeeds. A native that changes Baker-owned state undoes its
+own change with `Args::on_rollback`; what a native does to the host's own state is the
+host's. Atomic evaluations nest: an inner one that fails undoes only its own changes.
+
+```dta
+{set $gold 10}
+; run atomically: $gold is 10 again, and no Chest is left behind
+{do {set $gold 0} {new Chest loot} {give_item}}   ; give_item fails
+```
+
 ### Checking before running
 
 `baker::check(tree, ctx)` walks data without evaluating anything and reports every call

@@ -102,6 +102,13 @@ public:
     // a call does when they are not there: a Limit error naming the budget, located at this
     // call, to be returned. Nothing with BAKER_STEP_BUDGET off.
     [[nodiscard]] Expected<void> spend(uint64_t steps) const;
+    // Registers the undo of a change this native made, for an atomic evaluation
+    // (EvalLimits::atomic): `undo(user, true)` runs if it fails, in its turn among the
+    // evaluation's other undos, newest first; `undo(user, false)` when the outermost atomic
+    // evaluation succeeds, to release `user`. Called exactly once: outside an atomic
+    // evaluation, at once, with false.
+    using Rollback = void (*)(void* user, bool undo);
+    void on_rollback(Rollback undo, void* user) const;
 
     // `first` is the index in `command` of the first argument: 1 for {f ...}, 2 for
     // {object method ...}.
@@ -181,7 +188,7 @@ struct Var {};  // tag for Raw<Var>
 template <>
 class Raw<Var> {
 public:
-    Raw(Node* cell, Symbol name) noexcept : cell_(cell), name_(name) {}
+    Raw(Context& ctx, Node* cell, Symbol name) noexcept : cell_(cell), name_(name), ctx_(&ctx) {}
     Raw(Context& ctx, const Array& property) noexcept : ctx_(&ctx), property_(&property) {}
     [[nodiscard]] bool is_property() const noexcept { return property_ != nullptr; }
     // The variable's name; empty for a property.
@@ -897,8 +904,21 @@ inline constexpr bool kStepBudget = true;
 // Limit error and the step hook is not asked: it is a hard limit. When the Context's runs
 // out first, the hook is asked as for any call. Either way the Context keeps what it had
 // beyond this budget, so the next call runs.
+//
+// `atomic`: when the evaluation fails, for running out of steps or any other error, the
+// script changes it made are undone, newest first, and the Context is as it was before it
+// began: stores to variables no call of it bound, property and parameter values set on
+// script objects and objects' loose parameters, objects it made with {new} (removed and
+// destroyed) and its {delete}s (dropped), its {func}, {override}, {class} and {extend}
+// definitions, and the tasks it spawned (cancelled); a task it cancels is cancelled when it
+// succeeds. A native undoes its own changes through Args::on_rollback. What native code did
+// to the host's own state, a typed property's setter included, stays the host's to undo.
+// Without `atomic` nothing is recorded; with it each change records one entry, in storage
+// the Context reuses. Atomic evaluations nest: an inner one that fails undoes only its own
+// changes, and one that succeeds leaves them to the outer one.
 struct EvalLimits {
     uint64_t steps = UINT64_MAX;  // Context::kUnlimitedSteps
+    bool atomic = false;
 };
 
 class Context {
@@ -1171,8 +1191,8 @@ check_validator(const Context& ctx, const CheckOptions& options = {});
 // the reply echoes; any other line is evaluated whole, with a null id, as eval(text) would.
 // The reply holds the result's printed form ("text", the authority) and a JSON projection
 // of it ("value"), or the error with its script stack, and the steps the request spent
-// ("steps"). The request runs within `limits` (EvalLimits). Never fails: a line that does
-// not parse gets an error reply.
+// ("steps"). The request runs within `limits` (EvalLimits), atomic if they say so. Never
+// fails: a line that does not parse gets an error reply.
 void eval_request(Context& ctx, std::string_view line, TextSink reply,
                   const EvalLimits& limits = {});
 

@@ -12959,3 +12959,101 @@ and why.*
   ("Budgets for script you did not write": a bound before running), `docs/check-json.md`
   (1.7, `costs`), `docs/reference-json.md` (1.8, `cost` and `evaluates_once`, and declaring
   them in a tool), and `cost_bound`'s block in `script.hpp`.
+
+## D335. Atomic evaluation: a journal of what script changed, undone if it fails
+
+*Step 6 of `dev/requirements-0003-0005.md` (note 0003, §1.3; owner's answer Q2, opt-in): an
+evaluation stopped halfway, by its budget or by an error, left what it had done so far: a
+mod's handler that set a variable, made an object and then failed left both. A host running
+script it did not write can now ask for all or nothing.*
+
+- **`EvalLimits::atomic`**, on `Context::eval`, `Context::run` and `eval_request`. While it
+  runs the Context keeps a journal; on any error it undoes it, newest first, and on success
+  forgets it. Without it nothing is recorded: `Context::eval(node)` and a non-atomic
+  `eval(node, limits)` are the code they were.
+- **What is undone** (the note's list):
+  - a store to a variable (`Raw<Var>::store`: `{set}`, `{+=}` and the other assignments):
+    the value it replaced. A store to a cell a call of the evaluation bound (its parameters,
+    `{do}`'s bindings) is not restored: `Rebind` already gave the cell back when the call
+    ended. Each entry keeps the `saved` index of the binding it wrote, found by scanning the
+    bindings made since the outermost atomic evaluation began, and an undo skips an entry
+    whose binding is above its own evaluation's mark. So nested evaluations agree: a cell
+    bound between the outer and the inner mark is restored by the inner undo (the call is
+    still running) and skipped by the outer one (it has returned). Every store is recorded,
+    not the first only: undone newest first, the oldest value wins, with no search;
+  - a loose parameter set on an object (`set_property`'s parameter path: a script object's
+    properties, a native object's untyped parameters, `{o set k v}`, `{set [k] v}`, `{new}`'s
+    `(k v)`): its old value, or its absence, removed again. A native type's typed property
+    runs the host's setter and is the host's state, as the note says of native code; it is
+    not undone, and the docs say so;
+  - `{new}`: the object is removed and destroyed (deferred if a call is still running, as
+    `Context::remove` does);
+  - `{delete}`, and any removal deferred during it: the deferred list is cut back to its
+    length when the evaluation began;
+  - `{func}`, `{override}`, `{class}`, `{extend}`: through `note_function` and
+    `note_class`, D146's journal generalised. `save_function`, `save_class` and `restore`
+    are now shared by `run_autorun` and the journal. A class the evaluation created is
+    removed, not left empty: unmapped, and kept in `retired_classes` until the Context
+    settles. `run_autorun` keeps leaving it empty, since objects its commands made may be of
+    it. `{extend}` of a bound type now notes before it makes the type's class, so the
+    journal sees it as new;
+  - a task spawned (`Scheduler::spawn`): cancelled. A task cancelled during it
+    (`Scheduler::cancel`, script's `{scheduler cancel}` included) is cancelled when the
+    outermost atomic evaluation succeeds, and never if it fails;
+  - `Args::on_rollback(fn, user)`: a native's own undo.
+- **Decided where the note was silent: `Args::Rollback` is `void (*)(void* user, bool
+  undo)`, called exactly once.** `true` if the evaluation fails, in its turn among the other
+  undos; `false` when the outermost atomic evaluation succeeds, so the native can free
+  `user`; outside an atomic evaluation, `false` at once. Without the `false` call a native
+  that allocated its undo's state would leak it on every success.
+- **`config.set` registers its undo**: the path's scratch values before the set (read
+  with `explain`), set again, or the path cleared from scratch when it had none. It reads
+  them on every `config.set`, atomic or not: a console command at a person's pace, and no
+  new API to ask whether an evaluation is atomic.
+- **Nesting.** An inner atomic evaluation's mark is the journal's length, the deferred
+  list's, the saved-state lists' and the bindings'. If it fails it undoes down to its mark;
+  if it succeeds its entries stay for the outer one, and what waits for success (cancels,
+  `on_rollback`'s release) runs only when the outermost closes. While undoing, `journaling`
+  is 0, so an undo records nothing.
+- **Storage.** One `Vec<Undo>` (kind, the cell or object, the old value, the scheduler and
+  task, or the native's function) in the Context's allocator, kept warm: cleared, never
+  shrunk. A function's or class's saved state copies its overloads or handlers, as
+  `run_autorun`'s journal does. A test runs a warm atomic evaluation 100 times (a store, a
+  handler that sets a property, a parameter set) and counts no allocation. A failure
+  allocates its error, as any failure does.
+- **Shipping and determinism.** Works in shipping. Undo order is the journal's order, the
+  order the script ran, so a rollback is the same on every platform. The determinism corpus
+  adds an atomic request that sets a variable, makes a named object and fails, then reads
+  the variable (unchanged) and sends to the object (not defined).
+- **Costs.** Off, it is one test of `Impl::journaling` on each path that changes state,
+  none on a call. `tools/count` gains two cases, `store` (`{set $x 1}`) and `param`
+  (`{c set lid 1}` on a script object); `tools/count_instructions.py` against D334
+  (ff38be7), release, this machine:
+
+  | case | D334 | D335 | change |
+  |---|---:|---:|---:|
+  | call | 362.0 | 362.0 | 0 |
+  | var | 512.0 | 512.0 | 0 |
+  | store | 508.0 | 516.0 | +1.57% |
+  | param | 539.0 | 544.0 | +0.93% |
+  | message | 136.0 | 136.0 | 0 |
+  | handle_all | 4,772.0 | 4,772.0 | 0 |
+  | frame | 199.9 | 199.9 | 0 |
+
+  A store reads the Context through `Raw<Var>`, which now keeps it for variables too (its
+  constructor takes the Context: `Raw(Context&, Node* cell, Symbol)`), then the flag: about
+  five instructions in `store` and the rest where `read_var` builds it. A parameter set is
+  already in `Impl` and pays the load and the test. Calls, reads and messages are unchanged.
+- **Tests** (`tests/script/test_atomic.cpp`): each kind of change undone both after an
+  ordinary error and after a `Limit` (a recursion under a 50-step budget): stores, with a
+  call's own binding left alone, and a store from inside a native to a variable bound
+  outside the evaluation; script-object properties and native objects' parameters,
+  restored or removed; a typed property left; `{new}` removed and `{delete}` dropped; a
+  redefined function, a new one, an `{override}` of a native, a redefined class, a new
+  class and an `{extend}` of a bound type; a spawned task cancelled and a cancel dropped,
+  then a cancel applied on success; `on_rollback`'s order and its three cases; a success
+  that keeps every kind; nesting both ways; an atomic `eval_request`; `config.set`'s undo
+  (development builds); and the warm allocation count.
+- **Docs.** `docs/cookbook.md` ("Budgets for script you did not write": all or nothing),
+  `docs/language.md` ("Steps": atomic evaluation), `docs/reply-json.md` (an atomic
+  request), and `EvalLimits`' and `on_rollback`'s blocks in `script.hpp`.

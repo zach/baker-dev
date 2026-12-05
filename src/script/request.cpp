@@ -141,10 +141,11 @@ void eval_request(Context& ctx, std::string_view line, TextSink reply, const Eva
     } else if (is_request(**tree)) {
         const Array& r = *(**tree)[0].array();
         json_value(out, r[0]);
-        result = ctx.eval(r[1]);
+        result = limits.atomic ? ctx.eval(r[1], {.atomic = true}) : ctx.eval(r[1]);
     } else {
         out += "null";
-        result = ctx.run((*tree)->nodes());
+        result =
+            limits.atomic ? ctx.run((*tree)->nodes(), {.atomic = true}) : ctx.run((*tree)->nodes());
     }
     if (result) {
         out += R"(,"ok":true,"text":)";

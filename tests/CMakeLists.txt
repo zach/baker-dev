@@ -66,6 +66,7 @@ if(BAKER_BUILD_SCRIPT)
     script/test_binding.cpp
     script/test_check.cpp
     script/test_cost_bound.cpp
+    script/test_atomic.cpp
     script/test_debug.cpp
     script/test_eval.cpp
     script/test_fatal.cpp

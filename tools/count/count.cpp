@@ -273,6 +273,13 @@ int main(int argc, char** argv) {
         if (!ctx.func("add", [](int64_t a, int64_t b) { return a + b; })) return 2;
         if (!ctx.eval("{set $x 2}")) return 2;
         return eval_n(ctx, "{add $x 1}", n);
+    } else if (which == "store") {  // {set $x 1}: a store to a variable
+        baker::Context ctx;
+        return eval_n(ctx, "{set $x 1}", n);
+    } else if (which == "param") {  // {c set lid 1}: a parameter set on a script object
+        baker::Context ctx;
+        if (!ctx.eval("{class Crate (open () 1)} {new Crate c (lid 0)}")) return 2;
+        return eval_n(ctx, "{c set lid 1}", n);
     } else if (which == "overload") {  // {s2 1.5 2}: an overload set of two, the second taken
         // {+} was this case until D262 made it one variadic native (D267).
         baker::Context ctx;
@@ -328,7 +335,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr,
                      "usage: baker_count CASE N; cases: parse lookup lookup_text set merge "
                      "merge_pinned merge_append merge_stack merge_ruled merge_whole check "
-                     "check_pinned call overload%s message "
+                     "check_pinned call var store param overload%s message "
                      "message_loose handle_all script_check%s\n",
                      BAKER_COUNT_DECLARED ? " declared" : "", BAKER_COUNT_HOST ? " frame" : "");
         return 2;

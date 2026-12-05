@@ -46,6 +46,8 @@ native function declares it costs. A tool can compare it with an estimate, or gi
 request its own budget: `eval_request(ctx, line, sink, {.steps = 10000})` runs the request
 on at most that many steps, and a request that runs out gets an error reply, `Limit`,
 "the step budget of 10000 ran out", while the Context keeps the rest of its own count.
+With `{.atomic = true}` a request that fails undoes what it changed before its error reply
+([language](language.md#steps)); the reply itself is the same.
 
 `error.stack` lists the script calls the error unwound through, innermost first. Each one
 has `function`, `on` (the object it was sent to, or `""`), `file` and `line`.
