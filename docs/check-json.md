@@ -48,7 +48,7 @@ reads `passed` and shows the lists:
 | `schema` | string | `"baker.check/1.5"` |
 | `passed` | boolean | `CheckReport::ok()`: no errors, no load problems, no shape or tweak errors, and, when unresolved calls fail, no unresolved demand (1.1; tweak errors 1.3) |
 | `errors` | list of problems | calls with the wrong arguments for every overload |
-| `warnings` | list of problems | the one-way rule: a harder pack calling a softer one's function (D83) |
+| `warnings` | list of problems | the one-way rule: a harder pack calling a softer one's function (D83); and a handler its class's `(@handles ...)` does not list ([language](language.md#declaring-the-messages-a-class-handles-handles)) |
 | `demand` | list of demands | functions and methods called but not defined, or stubs |
 | `repeats` | list of repeats | subtrees repeated across the trees of one `check` call (D94) |
 | `findings` | list of problems | informational: packs that declare one owner (D94) |

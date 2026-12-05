@@ -94,6 +94,7 @@ constexpr std::string_view kBase = R"(
 [LOOT (loot coin gem 'cut ruby')]
 #define HARD
 #autorun {func helper ($a) {* $a 2.5}}
+#autorun {class Turret (@handles damage repair overheat) (damage ($p) {-= [hp] $p}) (repiar ($a) 0)}
 (enemy
    (grunt (hp {* 30 $difficulty}) (color RED) LOOT (speed 2.5))
    (brute (damage {if {> $difficulty 2} 12 9}) (color RED) (speed 0.1))
@@ -150,7 +151,7 @@ constexpr std::string_view kForms[] = {
     "{helper 4}",
     "{set $total 0}",
     "{do (($i 0)) {set $total {+ $total 0.1}} {set $total {+ $total 0.1}} $total}",
-    "{class Ball (bounce ($h) {+ $h [lift]}) (describe () \"ball\")}",
+    "{class Ball (@handles bounce describe) (bounce ($h) {+ $h [lift]}) (describe () \"ball\")}",
     "{new Ball b1 (lift 0.25)}",
     "{b1 bounce 3}",
     "{b1 describe}",

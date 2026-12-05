@@ -951,6 +951,40 @@ class, as the layers' `#autorun` commands are, bottom to top.
 {extend villager (gossip ($obj) ...)}                     ; packs/task/gossip.dta
 ```
 
+#### Declaring the messages a class handles: `@handles`
+
+In event-driven gameplay written as data, a handler for a message nobody sends, or a
+misspelled one, does nothing and says nothing. A class can say what it listens to, and
+`check` then holds its handlers to that:
+
+```dta
+{class Turret
+   (@handles damage repair power_lost)
+   (damage ($points) {set [hp] {- [hp] $points}})
+   (repair ($amount) {set [hp] {+ [hp] $amount}})
+   (power_lost () {set [online] 0})}
+{extend Turret (@handles overheat) (overheat () {set [online] 0})}
+```
+
+`(@handles name...)` is metadata, never a handler, and evaluation never reads it: sending a
+message costs the same with it or without. A class declares if any of its `{class}` or
+`{extend}` forms does, and its declared set is the union; `{class T ...}` again replaces it
+with the handlers. For a bound C++ type, each typed message it binds with `on<M>` counts as
+declared: binding the handler is the declaration. So do the declarations of the types it
+derives from. Any other `@` array in a class (a `(@note ...)`) is skipped.
+
+`check` then warns at a handler its class does not declare. Had line 3 been written
+`(damge ($points) ...)`:
+
+```
+warning: baker: Turret handles 'damge', which its (@handles ...) does not list  (turret.dta:3)
+```
+
+It is a warning, not an error: a handler too many is not a broken program. A class with no
+`(@handles ...)` behaves as before and gets no warning, so a project can declare one class at
+a time. `check` holds the handlers written in the trees it is given to the declarations in
+those trees and in the classes the Context already has.
+
 A command sent to a destroyed object is a clean error: Contexts refer to objects by salted
 handles, never pointers.
 

@@ -127,9 +127,14 @@ struct ScriptClass {
         ScriptBody body;
         mutable Counters counters;
     };
-    explicit ScriptClass(const Allocator& a) : handlers(a) {}
+    explicit ScriptClass(const Allocator& a) : handlers(a), handles(a) {}
     Symbol name;
     Vec<Handler> handlers;  // from the Context's allocator, as the class (D130)
+    // Cold: the names its (@handles ...) forms declare, the union over {class} and every
+    // {extend}; `declares` if any form had one. Read by check and the reference, never by
+    // dispatch.
+    Vec<Symbol> handles;
+    bool declares = false;
 
     [[nodiscard]] const Handler* handler(Symbol method) const noexcept {
         for (const Handler& h : handlers)
@@ -458,6 +463,8 @@ struct Context::Impl {
     struct SavedClass {
         Symbol name;
         Vec<ScriptClass::Handler> handlers;
+        Vec<Symbol> handles;
+        bool declares = false;
     };
     Vec<SavedFunction> autorun_functions{alloc};
     Vec<SavedClass> autorun_classes{alloc};

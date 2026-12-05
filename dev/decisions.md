@@ -12302,3 +12302,98 @@ the cookbook answer it. No lock was added anywhere. (D326 is a sibling's determi
   four threads inserting nothing but new names get about 2 million a second between them
   against 3–4 million on one: that is a load's first sight of a name, once per process, and
   workers loading the same stack find its names already made.
+
+## D328. A class declares the messages it handles: `(@handles ...)`, and check's first finding
+
+*From a host's requirement (note 0004 of `dev/requirements-0003-0005.md`, §2, step 1 of §5):
+event-driven gameplay written as data needs a class to say what it listens to, so that a
+handler for a message nobody sends, or a misspelled one, is found before it runs.* Step 1
+of 2: the declaration, stored and never read by dispatch, and the finding for a handler a
+declaring class does not list. Step 2 (D329) adds the senders.
+
+- **The syntax.** A `{class}` or `{extend}` form may carry `(@handles name...)`, metadata by
+  spelling (D248). `read_handlers` (`object.cpp`) now skips every `@` array: before, it read
+  `(@handles ...)` as a handler named `@handles`, and `(@note ...)` as one named `@note`.
+  `(@handles ...)` adds its names to the class's set; anything but a name in it is a
+  syntax error, and the form changes nothing. Other `@` arrays are skipped, so a class can
+  carry a `(@note ...)`.
+- **Stored on the ScriptClass, cold.** `ScriptClass::handles` (a `Vec<Symbol>` from the
+  Context's allocator) and `declares`, after `handlers`, so the fields `handler()` reads keep
+  their place. `{class}` sets them, replacing a redefined class's with its handlers (a
+  reloaded script); `{extend}` adds to them (the union, each name once). `run_autorun`'s
+  saved state keeps and restores them with the handlers (D146), so an uninstalled
+  extension's declaration goes with it. `send`, `handle`, `handle_all`, `handler_for` and
+  `handled_names` never read them; the names are not set in `handled_names`, so a declared
+  message with no handler costs dispatch nothing either.
+- **Who declares.** A class declares if any of its forms has `(@handles ...)` (the note: "a
+  class with no `(@handles ...)` behaves as today and gets neither finding"). For a bound C++ type, each typed handler (`on<M>`, a method whose
+  `message` is set) counts as declared, and so does everything a base declares or binds;
+  but typed handlers alone do not make a type declare. That keeps every existing program
+  quiet: a script method added to a type with typed handlers is not a typo until the type
+  opts in.
+- **The finding** (`check.cpp`, a warning, owner's Q5): `collect` records each handler
+  written in the trees with its class, in order, and each class's `(@handles ...)` names
+  (it skips `@` arrays as `read_handlers` does: before, `(@handles ...)` was collected as a
+  handler too). After the walk, `undeclared_handlers` warns at each handler of a declaring
+  class that neither the trees' declarations, the Context's `ScriptClass`, the type's typed
+  handlers nor its bases' list: "Turret handles 'damge', which its (@handles ...) does not
+  list", `ErrorCode::NotFound`, at the handler's line. A class declares if the trees or the
+  Context say so, so a pack's `{extend}` is checked against the declaration its base layer
+  ran. Handlers the Context already has, not in the trees, are not checked again: check
+  checks the trees it is given. Warnings never fail `ok()`; `CheckOptions` is unchanged and
+  a host that wants them to refuse does so as for any warning.
+- **Shipping.** The names are kept in shipping (they are dispatch names anyway), and the
+  finding runs in every build, as check's demand and one-way warnings do: check is a
+  development and build-step tool that a shipping game links only if it calls it, and the
+  kit's `check` command answers the same in every build. Only check's fold pass, which
+  re-merges every layer, is development-only (D291), and this one is not of that kind.
+  Measured (GCC 13, shipping, Release, `libbaker_script.a`'s text): 368,577 → 372,418 bytes,
+  +3.8 KB: `check.cpp` +2,021 (the finding and its two maps), `object.cpp` +1,942 (reading
+  and merging the declaration, and saving it for `run_autorun`). A game that never calls
+  check links none of the first half with `--gc-sections`.
+- **Costs.** Dispatch: none, by construction and by count. `tools/count_instructions.py`
+  against main (200682a), release, this machine:
+
+  | case | main | step 1 | change |
+  |---|---:|---:|---:|
+  | call | 312.0 | 312.0 | 0 |
+  | var | 452.0 | 452.0 | 0 |
+  | overload | 658.0 | 658.0 | 0 |
+  | declared | 532.0 | 532.0 | 0 |
+  | message | 135.0 | 135.0 | 0 |
+  | message_loose | 114.0 | 114.0 | 0 |
+  | handle_all | 4,772.0 | 4,772.0 | 0 |
+  | parse | 1,915,903.1 | 1,915,912.1 | +0.00% |
+  | set | 687.5 | 688.0 | +0.07% |
+  | merge | 1,227,656.4 | 1,227,745.7 | +0.01% |
+  | check (`check_layer`) | 3,934,556.5 | 3,935,835.0 | +0.03% |
+  | lookup_text | 377.0 | 385.0 | +2.1% |
+  | frame | 194.0 | 199.0 | +2.6% |
+
+  `lookup_text` and `frame` run their loops in the driver's `main()`, not in a function of
+  their own, and nothing on their paths changed: the driver's code generation, as D231
+  recorded for `lookup_text`. The driver gains a case, `script_check`: `baker::check` over 50
+  script classes, each declaring and handling two messages, an object of each and three
+  sends to it. Counted in a second run with the new driver on both sides (adding the case
+  moved the driver's code: `call` read 361 on both sides of that run, `message` 136,
+  `message_loose` 115, `handle_all` 4,772, each equal across the two sides):
+
+  | case | main | step 1 | change |
+  |---|---:|---:|---:|
+  | script_check | 1,785,846.4 | 1,852,867.8 | +3.75% |
+
+  67,000 instructions a check of 150 handler sites: the list of sites, the second map of
+  names, and the pass, about 450 instructions a handler.
+- **Tests** (`tests/script/test_messages.cpp`): `(@handles ...)` and `(@note ...)` are not
+  handlers (`{t @handles}` has no method), dispatch on a declaring class is unchanged, and
+  a bad name is a syntax error that changes nothing; the finding at its line, its code,
+  `ok()` still true, in the text and JSON reports; a class with no declaration gets none;
+  `{extend}` declaring in the trees and in the Context, a redefinition dropping the
+  declaration; a bound type's typed handlers count as declared and a plain method does
+  not; a type with typed handlers and no `(@handles ...)` gets none; a derived type takes its
+  base's declarations and typed handlers; `run_autorun` restores the declarations. The
+  determinism corpus (D326) gains a declaring class in `#autorun` with a misspelled
+  handler, so check's JSON there carries the finding, and a declaring class among its
+  forms.
+- **Docs.** `docs/language.md` ("Declaring the messages a class handles: `@handles`"), and
+  the `class` and `extend` docs (so `docs/script-reference.md`).

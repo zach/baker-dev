@@ -466,8 +466,12 @@ void Context::Impl::note_class(Symbol name) {
     if (!in_autorun) return;
     for (const SavedClass& s : autorun_classes)
         if (s.name == name) return;
-    SavedClass entry{name, Vec<ScriptClass::Handler>(alloc)};
-    if (const ScriptClass* c = script_class(name)) entry.handlers = c->handlers;
+    SavedClass entry{name, Vec<ScriptClass::Handler>(alloc), Vec<Symbol>(alloc)};
+    if (const ScriptClass* c = script_class(name)) {
+        entry.handlers = c->handlers;
+        entry.handles = c->handles;
+        entry.declares = c->declares;
+    }
     autorun_classes.push_back(std::move(entry));
 }
 
@@ -491,6 +495,8 @@ void Context::Impl::retract_autorun() {
         if (ScriptClass* c = script_class(autorun_classes[i].name)) {
             retire(c->handlers);
             c->handlers = std::move(autorun_classes[i].handlers);
+            c->handles = std::move(autorun_classes[i].handles);
+            c->declares = autorun_classes[i].declares;
         }
     autorun_functions.clear();
     autorun_classes.clear();
@@ -595,9 +601,26 @@ bool Raw<Var>::is_set() const noexcept {
 namespace {
 
 // The handlers of {class Name handler...} or {extend Name handler...}, from argument 1 on.
-Expected<void> read_handlers(Args& a, Context::Impl& impl, Vec<ScriptClass::Handler>& out) {
+// An @ array is metadata, never a handler (D248): (@handles name...) adds its names to
+// `handles` and sets `declares`; any other is skipped.
+Expected<void> read_handlers(Args& a, Context::Impl& impl, Vec<ScriptClass::Handler>& out,
+                             Vec<Symbol>& handles, bool& declares) {
+    static const Symbol at_handles("@handles");
     for (size_t i = 1; i < a.size(); ++i) {
         const Array* h = a.raw(i).try_array();
+        if (h && !h->empty() && h->tag().is_meta()) {
+            if (h->tag() != at_handles) continue;
+            declares = true;
+            for (size_t k = 1; k < h->size(); ++k) {
+                const auto n = (*h)[k].try_sym();
+                if (!n)
+                    return Unexpected(
+                        a.error("(@handles name...) lists message names", ErrorCode::Syntax));
+                if (std::find(handles.begin(), handles.end(), *n) == handles.end())
+                    handles.push_back(*n);
+            }
+            continue;
+        }
         if (!h || h->empty() || (*h)[0].type() != Type::Symbol)
             return Unexpected(
                 a.error("a handler is (method ($params...) body...)", ErrorCode::Syntax));
@@ -631,7 +654,8 @@ void register_object_builtins(Context& ctx) {
         Context::Impl& impl = a.context().impl();
         auto cls = Own<ScriptClass>::make(impl.alloc, impl.alloc);
         cls->name = name;
-        if (auto r = read_handlers(a, impl, cls->handlers); !r) return Unexpected(r.error());
+        if (auto r = read_handlers(a, impl, cls->handlers, cls->handles, cls->declares); !r)
+            return Unexpected(r.error());
         impl.note_class(name);
         if (name.index() >= impl.class_by_name.size()) impl.class_by_name.resize(name.index() + 1);
         if (ScriptClass* old = impl.class_by_name[name.index()]) {
@@ -668,9 +692,16 @@ void register_object_builtins(Context& ctx) {
             impl.classes.push_back(std::move(made));
         }
         Vec<ScriptClass::Handler> added(impl.alloc);
-        if (auto r = read_handlers(a, impl, added); !r) return Unexpected(r.error());
+        Vec<Symbol> handles(impl.alloc);
+        bool declares = false;
+        if (auto r = read_handlers(a, impl, added, handles, declares); !r)
+            return Unexpected(r.error());
         impl.note_class(name);
         impl.retire(cls->handlers);
+        cls->declares = cls->declares || declares;  // (@handles ...) adds to the set
+        for (const Symbol n : handles)
+            if (std::find(cls->handles.begin(), cls->handles.end(), n) == cls->handles.end())
+                cls->handles.push_back(n);
         for (ScriptClass::Handler& h : added) {
             ScriptClass::Handler* same = nullptr;
             for (ScriptClass::Handler& old : cls->handlers)
@@ -687,14 +718,16 @@ void register_object_builtins(Context& ctx) {
              "`{class Name (method ($params...) body...) ...}`: script handlers. If `Name` is a "
              "bound C++ type, they apply to its objects and are tried before its C++ methods; "
              "otherwise `Name` is a script class for `new`. In a handler, `$this` is the "
-             "object and `[name]` its property or parameter.")
+             "object and `[name]` its property or parameter. `(@handles name...)` declares "
+             "the messages the class handles, for `check`; dispatch never reads it.")
             .usage("{class Name (method ($params...) body...)...}");
     if (auto r = ctx.func("extend", extend_class))
         r->doc(
              "`{extend Name (method ($params...) body...) ...}`: adds script handlers to a class, "
              "replacing only those of the same name, so another file (a task pack) can add one. "
              "`Name` is a `{class}` or a bound C++ type. Run it after the `{class}`: a "
-             "redefinition replaces every handler.")
+             "redefinition replaces every handler. A `(@handles name...)` adds to the class's "
+             "declared messages.")
             .usage("{extend Name (method ($params...) body...)...}");
 
     // {new Class [name] (param value)...}

@@ -1,6 +1,7 @@
 // Typed messages (spec §5, D53): the C++ path, the script path, and where they meet.
 #include <doctest.h>
 #include <baker/object.hpp>
+#include <baker/parse.hpp>
 #include <baker/script.hpp>
 #include <baker/std_script.hpp>
 #include <baker/tools/std_tools.hpp>
@@ -187,4 +188,146 @@ TEST_CASE("the reference marks a message's method") {
     CHECK(ref.find("- `{<Unit> hit int32}` → int32 (message `HitMsg`)\n") != std::string::npos);
     CHECK(ref.find("- `{<Unit> move float32 float32 symbol}` → nothing (message `MoveMsg`)\n") !=
           std::string::npos);
+}
+
+// --- Declared handlers: (@handles name...) in {class} and {extend} ---
+
+namespace {
+
+Ref<Array> tree_of(std::string_view text, std::string_view file = "turret.dta") {
+    auto r = read_string(text, file);
+    REQUIRE(r);
+    return *r;
+}
+
+// The check warnings' text, one a line.
+std::string warnings_of(const CheckReport& report) {
+    std::string out;
+    for (const Error& w : report.warnings) out += std::string(to_string(w)) + "\n";
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("(@handles ...) is metadata: never a handler, and dispatch is unchanged") {
+    Context ctx;
+    ok(
+        ctx.eval("{class Turret (@handles damage repair) (@note \"any other @ array is skipped\")"
+                 "  (damage ($p) {set [hp] {- [hp] $p}})"
+                 "  (repair ($a) {set [hp] {+ [hp] $a}})}"
+                 "{new Turret t (hp 10)}"));
+    CHECK(ok(ctx.eval("{t damage 3}")).try_int() == 7);
+    CHECK(ok(ctx.eval("{t repair 1}")).try_int() == 8);
+    const auto as_handler = ctx.eval("{t @handles}");
+    REQUIRE_FALSE(as_handler);
+    CHECK(std::string(as_handler.error().message()) == "Turret has no method '@handles'");
+    // {extend} adds a declaration and a handler; dispatch reaches the handler as before.
+    ok(ctx.eval("{extend Turret (@handles overheat) (overheat () -1)}"));
+    CHECK(ok(ctx.eval("{t overheat}")).try_int() == -1);
+    CHECK(ok(ctx.eval("{t damage 1}")).try_int() == 7);
+    // Only names: anything else is a syntax error, and the class is not changed.
+    const auto bad = ctx.eval("{extend Turret (@handles 3) (later () 0)}");
+    REQUIRE_FALSE(bad);
+    CHECK(bad.error().code() == ErrorCode::Syntax);
+    CHECK(std::string(bad.error().message()) == "(@handles name...) lists message names");
+    CHECK_FALSE(ctx.eval("{t later}"));
+}
+
+TEST_CASE("check: a handler its class does not declare is a warning, at the handler") {
+    Context ctx;
+    const auto tree = tree_of(
+        "{class Turret\n"
+        "  (@handles damage repair)\n"
+        "  (damage ($p) 0)\n"
+        "  (damge ($p) 0)\n"
+        "  (repair ($a) 0)}\n"
+        "{class Goblin (damge ($p) 0)}\n");  // declares nothing: no finding
+    const CheckReport report = check(*tree, ctx);
+    CHECK(warnings_of(report) ==
+          "baker: Turret handles 'damge', which its (@handles ...) does not list  "
+          "(turret.dta:4)\n");
+    REQUIRE(report.warnings.size() == 1);
+    CHECK(report.warnings[0].code() == ErrorCode::NotFound);
+    CHECK(report.ok());  // a warning, never an error
+    CHECK(report.demand.empty());
+    const std::string json = to_json(report);
+    CHECK(json.find("\"message\": \"Turret handles 'damge', which its (@handles ...) does not "
+                    "list\"") != std::string::npos);
+    CHECK(to_string(report) ==
+          "warning: baker: Turret handles 'damge', which its (@handles ...) does not list  "
+          "(turret.dta:4)\n");
+}
+
+TEST_CASE("check: {extend} adds declarations, in the trees or already run") {
+    Context ctx;
+    // In the trees: an {extend} declares for the class, wherever it is written.
+    const auto tree = tree_of(
+        "{class Turret (@handles damage) (damage ($p) 0)}\n"
+        "{extend Turret (overheat () 0)}\n"
+        "{extend Turret (@handles overheat)}\n"
+        "{extend Turret (cool () 0)}\n");
+    CHECK(warnings_of(check(*tree, ctx)) ==
+          "baker: Turret handles 'cool', which its (@handles ...) does not list  "
+          "(turret.dta:4)\n");
+    // Run in the Context: the class keeps the declaration, and a tree that extends the class
+    // is checked against it. The class's own handlers, not in the tree, are not checked.
+    ok(ctx.eval("{class Turret (@handles damage) (damage ($p) 0) (stray () 0)}"));
+    ok(ctx.eval("{extend Turret (@handles power_lost)}"));
+    const auto pack = tree_of("{extend Turret (power_lost () 0) (damge ($p) 0)}\n", "pack.dta");
+    CHECK(warnings_of(check(*pack, ctx)) ==
+          "baker: Turret handles 'damge', which its (@handles ...) does not list  "
+          "(pack.dta:1)\n");
+    // A redefinition replaces the declarations with the handlers: this one declares none.
+    ok(ctx.eval("{class Turret (damage ($p) 0)}"));
+    CHECK(check(*pack, ctx).warnings.empty());
+}
+
+TEST_CASE("check: a bound type's typed handlers count as declared, and its bases' too") {
+    Context ctx;
+    ctx.add_type<Unit>();
+    ctx.add_type<Tank>();
+    // Unit binds on<HitMsg>, on<MoveMsg> and on<PingMsg>: those need no (@handles ...).
+    // `wave` is a plain method, not a message's face: a script handler for it must be listed.
+    const auto tree = tree_of(
+        "{extend Unit (@handles taunt)\n"
+        "  (hit ($p) 0)\n"
+        "  (taunt () 0)\n"
+        "  (wave ($n) 0)}\n");
+    CHECK(warnings_of(check(*tree, ctx)) ==
+          "baker: Unit handles 'wave', which its (@handles ...) does not list  "
+          "(turret.dta:4)\n");
+    // A type with typed handlers but no (@handles ...) declares nothing for script: no
+    // finding, as before.
+    const auto plain = tree_of("{extend Unit (dance () 0)}\n");
+    CHECK(check(*plain, ctx).warnings.empty());
+    // Tank derives from Unit: Unit's declarations and typed handlers count for it.
+    ok(ctx.eval("{extend Unit (@handles boost)}"));
+    const auto derived = tree_of(
+        "{extend Tank (@handles reload)\n"
+        "  (boost () 0)\n"
+        "  (move ($x $y $how) 0)\n"
+        "  (reload () 0)\n"
+        "  (dance () 0)}\n");
+    CHECK(warnings_of(check(*derived, ctx)) ==
+          "baker: Tank handles 'dance', which its (@handles ...) does not list  "
+          "(turret.dta:5)\n");
+}
+
+TEST_CASE("run_autorun restores a class's declarations with its handlers") {
+    Context ctx;
+    auto commands = [](const char* text) {
+        auto root = ok(read_string(text, "layer.dta"));
+        return std::vector<Node>(root->begin(), root->end());
+    };
+    const auto base = commands("{class Shop (@handles sell) (sell () base)}");
+    const auto dlc = commands("{extend Shop (@handles haggle) (haggle () yes)}");
+    std::vector<Node> both = base;
+    both.insert(both.end(), dlc.begin(), dlc.end());
+    const auto pack = tree_of("{extend Shop (haggle () 0)}\n", "pack.dta");
+    CHECK(ctx.run_autorun(both).empty());
+    CHECK(check(*pack, ctx).warnings.empty());  // the extension declares haggle
+    CHECK(ctx.run_autorun(base).empty());       // gone: its declaration goes with it
+    CHECK(warnings_of(check(*pack, ctx)) ==
+          "baker: Shop handles 'haggle', which its (@handles ...) does not list  "
+          "(pack.dta:1)\n");
 }
