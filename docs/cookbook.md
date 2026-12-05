@@ -997,9 +997,10 @@ results. On the same build, everything Baker computes is a function of its input
 data and its layers, the script, the arguments, the functions you bind and the `dt` you tick.
 Parsing, merging, reads, script calls, objects and messages, tasks, the text of every value
 and the tools' JSON (timestamps aside, below) do not depend on addresses, on the allocator, on
-which thread runs them, on the order names were interned in, or on the clock. Baker's test suite checks this by
-running one corpus under two allocators, on two threads, in two processes that intern names
-in different orders, and comparing the output byte for byte (D326).
+which thread runs them, on the order names were interned in, or on the clock. Baker's test
+suite checks this by running one corpus under two allocators, on two threads, in two
+processes that intern names in different orders, and comparing the output byte for byte
+(D326).
 
 - **No built-in reads a clock or a random source.** Script's built-ins are control,
   arithmetic, comparison and logic. A task waits on the `dt` you pass to `tick`. Clocks are
