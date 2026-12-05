@@ -1058,6 +1058,29 @@ a handle for `{scheduler cancel $h}`. A task made in a handler ends when its `$t
 is removed. The host owns time: `ctx.scheduler().tick(dt)`, once a frame, in its own
 units. C++ tasks are coroutines on the same scheduler (`co_await baker::delay(t)`).
 
+### Steps
+
+A host can bound how much work a script does (a mod's, a live overlay's, a console
+command's) with a budget of steps. A step is a call: of a function, native or script, of a
+built-in such as `if`, `set` or `+`, of a script handler, or a message sent from script.
+Reading a variable, a property or a literal is not a step: each is bounded by the command
+that holds it. Script has no loop that is not a call, so a runaway recursion spends steps
+like any other. The count is exact and the same on every run and every platform, in
+development and shipping builds alike.
+
+```dta
+{+ {* 2 $x} 1}        ; 2 steps: + and *
+{if {< $hp 0} {die}}  ; 2 or 3: if, <, and die when it runs
+```
+
+When the budget runs out, the call that ran out fails with a `Limit` error naming the
+budget, located there, with the script stack:
+
+```
+baker: the step budget of 500 ran out  (mod.dta:7)
+  in {fib}  (mod.dta:7)
+```
+
 ### Checking before running
 
 `baker::check(tree, ctx)` walks data without evaluating anything and reports every call

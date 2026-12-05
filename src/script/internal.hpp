@@ -447,12 +447,32 @@ struct Context::Impl {
     }
     const CallFrame* top = nullptr;  // the innermost call in progress
     uint32_t depth = 0;
-    uint64_t steps = Context::kUnlimitedSteps;  // Context::set_step_budget
+    // What the innermost call may still spend: the Context's count (set_step_budget), or
+    // less inside an evaluation with EvalLimits.
+    uint64_t steps = Context::kUnlimitedSteps;
     Context::StepHook step_hook = nullptr;
     void* step_user = nullptr;
     bool in_step_hook = false;
     // The budget ran out and the hook gave none (D266).
     bool steps_out = false;
+    // Cold, for the Limit error: what the Context was given, grants included, and the budget
+    // that ran out.
+    uint64_t step_budget = Context::kUnlimitedSteps;
+    uint64_t stopped_budget = 0;
+    // An evaluation's own budget (EvalLimits), on the C++ stack, innermost first. The counts
+    // nest: each level's count is the smaller of the level outside it and its own budget.
+    // Only `steps`, the innermost count, is decremented; each level keeps how far it differs
+    // from the one inside, which a decrement leaves alone, so a call pays nothing for them.
+    struct StepScope {
+        StepScope* outer;
+        uint64_t limit;  // EvalLimits::steps
+        uint64_t extra;  // the enclosing count's steps beyond this level's
+        uint64_t slack;  // this budget's steps beyond this level's count
+        uint64_t cap;    // scratch: this budget's steps left, while counts are recomputed
+    };
+    StepScope* step_scope = nullptr;
+    // Sets the Context's own count beneath every evaluation's budget, or adds to it.
+    void set_context_steps(uint64_t n, bool add);
     // No call can run until the host sets a budget: a Scheduler stops its tick (D266).
     [[nodiscard]] bool steps_spent() const noexcept {
         return steps_out || (steps == 0 && !step_hook);
@@ -528,6 +548,38 @@ public:
 private:
     Context::Impl& impl_;
     size_t mark_;
+};
+
+// An evaluation's own budget (EvalLimits::steps), for as long as it lives: the innermost
+// count becomes the smaller of what it was and `limit`, and on the way out the enclosing
+// count is what it had beyond that, less nothing: what was spent came off both.
+class StepLimit {
+public:
+    StepLimit(Context::Impl& impl, uint64_t limit) noexcept : impl_(impl) {
+        if constexpr (kStepBudget) {
+            const uint64_t n = impl.steps;
+            const uint64_t count = n < limit ? n : limit;
+            scope_ = {impl.step_scope, limit, n - count, limit - count, 0};
+            impl.steps = count;
+            impl.step_scope = &scope_;
+        }
+    }
+    ~StepLimit() {
+        if constexpr (kStepBudget) {
+            impl_.steps += scope_.extra;
+            impl_.step_scope = scope_.outer;
+        }
+    }
+    StepLimit(const StepLimit&) = delete;
+    StepLimit& operator=(const StepLimit&) = delete;
+    // The steps spent since it began: its budget less what is left of it.
+    [[nodiscard]] uint64_t spent() const noexcept {
+        return kStepBudget ? scope_.limit - (impl_.steps + scope_.slack) : 0;
+    }
+
+private:
+    Context::Impl& impl_;
+    Context::Impl::StepScope scope_{};
 };
 
 namespace detail {

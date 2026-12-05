@@ -385,7 +385,7 @@ TEST_CASE("the step budget: a call a step, the same on every run, refilled by a 
     const auto r = ctx.eval("{fib 30}");
     REQUIRE_FALSE(r);
     CHECK(r.error().code() == ErrorCode::Limit);
-    CHECK(r.error().message() == "the step budget ran out (Context::set_step_budget)");
+    CHECK(r.error().message() == "the step budget of 1000 ran out");
     CHECK(ctx.steps_left() == 0);
     CHECK_FALSE(ctx.eval("{tick}"));
     ctx.set_step_budget(Context::kUnlimitedSteps);
@@ -429,6 +429,102 @@ TEST_CASE("the step budget: a call a step, the same on every run, refilled by a 
     CHECK(seen.nested);
     CHECK(ctx.steps_left() == 49);  // 40 set, 10 granted, 1 spent
     ctx.set_step_hook(nullptr);
+    ctx.set_step_budget(Context::kUnlimitedSteps);
+}
+
+TEST_CASE("an evaluation's own budget nests in the Context's, and is hard (D332)") {
+    Context ctx;
+    ok(ctx.eval("{func fib ($n) {if {< $n 2} $n {+ {fib {- $n 1}} {fib {- $n 2}}}}}"));
+    auto commands = [](const char* text) {
+        auto root = ok(read_string(text, "limits.dta"));
+        return std::vector<Node>(root->begin(), root->end());
+    };
+    const auto call = commands("{fib 20}");
+    const auto small = commands("{fib 5}");  // 66 steps: 15 fib, if, <; 7 +, 14 -
+    if constexpr (!kStepBudget) {            // nothing is counted, so nothing is enforced (D259)
+        CHECK(ok(ctx.eval(call[0], EvalLimits{.steps = 10})).try_int() == 6765);
+        return;
+    }
+    // The evaluation runs on the smaller of its budget and the Context's, and what it spends
+    // comes off both.
+    ctx.set_step_budget(1000);
+    CHECK(ok(ctx.eval(small[0], EvalLimits{.steps = 100})).try_int() == 5);
+    CHECK(ctx.steps_left() == 1000 - 66);
+    CHECK(ok(ctx.run(small, EvalLimits{.steps = 66})).try_int() == 5);  // exactly enough
+    CHECK(ctx.steps_left() == 1000 - 132);
+
+    // Its own budget runs out: a Limit error naming it, at the call that ran out, and the
+    // Context keeps what it had beyond it, so the next call runs.
+    auto r = ctx.eval(call[0], EvalLimits{.steps = 40});
+    REQUIRE_FALSE(r);
+    CHECK(r.error().code() == ErrorCode::Limit);
+    CHECK(r.error().message() == "the step budget of 40 ran out");
+    CHECK_FALSE(r.error().stack().empty());
+    CHECK(ctx.steps_left() == 1000 - 132 - 40);
+    CHECK(ok(ctx.eval(small[0])).try_int() == 5);
+
+    // The Context's runs out first: its budget is named, and its count is left at 0.
+    ctx.set_step_budget(30);
+    r = ctx.eval(call[0], EvalLimits{.steps = 100});
+    REQUIRE_FALSE(r);
+    CHECK(r.error().message() == "the step budget of 30 ran out");
+    CHECK(ctx.steps_left() == 0);
+
+    // The hook is asked when the Context's count runs out, never for the evaluation's own.
+    struct Asked {
+        int times = 0;
+    } asked;
+    ctx.set_step_hook(
+        [](void* user, Context&) -> uint64_t {
+            ++static_cast<Asked*>(user)->times;
+            return 20;
+        },
+        &asked);
+    ctx.set_step_budget(10'000);
+    r = ctx.eval(call[0], EvalLimits{.steps = 50});
+    CHECK_FALSE(r);
+    CHECK(asked.times == 0);
+    CHECK(ctx.steps_left() == 10'000 - 50);
+    // The Context's runs out inside the evaluation: the hook's grants count against the
+    // evaluation's budget too, and the error names the evaluation's, which ran out last.
+    ctx.set_step_budget(10);
+    r = ctx.eval(call[0], EvalLimits{.steps = 50});
+    REQUIRE_FALSE(r);
+    CHECK(r.error().message() == "the step budget of 50 ran out");
+    CHECK(asked.times == 2);       // at 10 and at 30; the evaluation's ran out at 50
+    CHECK(ctx.steps_left() == 0);  // 10 + 20 + 20 granted, 50 spent
+    // With grants the Context's runs out, and its budget, grants included, is named.
+    asked.times = 0;
+    ctx.set_step_hook(
+        [](void* user, Context&) -> uint64_t {
+            return ++static_cast<Asked*>(user)->times <= 2 ? 20 : 0;
+        },
+        &asked);
+    ctx.set_step_budget(10);
+    r = ctx.eval(call[0], EvalLimits{.steps = 1000});
+    REQUIRE_FALSE(r);
+    CHECK(r.error().message() == "the step budget of 50 ran out");
+    CHECK(asked.times == 3);
+    ctx.set_step_hook(nullptr);
+
+    // Nested: a native evaluates with a budget of its own inside a budgeted evaluation. The
+    // inner stop leaves the outer evaluation running, and every level is charged.
+    REQUIRE(ctx.func("sandbox", [](Args args) -> Expected<Node> {
+        Context& c = args.context();
+        auto inner = c.eval(args.raw(0), EvalLimits{.steps = 10});
+        return Node(inner ? int64_t{1} : int64_t{0});
+    }));
+    ctx.set_step_budget(1000);
+    const auto nested = commands("{+ {sandbox {fib 20}} {sandbox {fib 1}}}");
+    CHECK(ok(ctx.eval(nested[0], EvalLimits{.steps = 100})).try_int() == 1);
+    // +, two sandboxes, 10 spent by the first, 3 by the second ({fib 1}: fib, if, <)
+    CHECK(ctx.steps_left() == 1000 - 16);
+    // The outer budget is smaller than the inner one: the outer's is named, and the inner
+    // evaluation fails with it.
+    ctx.set_step_budget(1000);
+    r = ctx.eval(commands("{sandbox {fib 20}}")[0], EvalLimits{.steps = 5});
+    CHECK(ok(r).try_int() == 0);     // the inner one failed
+    CHECK(ctx.steps_left() == 995);  // all 5 spent: 1 by sandbox, 4 by the inner fib
     ctx.set_step_budget(Context::kUnlimitedSteps);
 }
 

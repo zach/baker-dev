@@ -66,8 +66,9 @@ BAKER_COLD Expected<Node> too_deep(const Array& command, uint32_t depth, uintptr
                     detail::decimal(static_cast<int64_t>(used / 1024)) + " KB of stack)");
 }
 
-BAKER_COLD Expected<Node> out_of_steps(const Array& command) {
-    return fail(command, ErrorCode::Limit, "the step budget ran out (Context::set_step_budget)");
+BAKER_COLD Expected<Node> out_of_steps(const Array& command, uint64_t budget) {
+    const auto n = static_cast<int64_t>(budget > INT64_MAX ? INT64_MAX : budget);
+    return fail(command, ErrorCode::Limit, "the step budget of " + detail::decimal(n) + " ran out");
 }
 
 BAKER_COLD Expected<Node> bad_arity(const Array& command, Symbol name, const detail::Overload& o,
@@ -244,7 +245,7 @@ BAKER_INLINE Expected<Node> Context::Impl::call_body(const Array& command, Count
     // A step a call (Context::set_step_budget). At 0, the hook may grant more.
     if constexpr (kStepBudget) {
         if (steps-- == 0) [[unlikely]] {
-            if (!more_steps()) return out_of_steps(command);
+            if (!more_steps()) return out_of_steps(command, stopped_budget);
         }
     }
     // The head names a function, or is an object: named, an Object node, or a command or
@@ -455,6 +456,16 @@ Expected<Node> Context::run(std::span<const Node> nodes) {
     return r;
 }
 
+Expected<Node> Context::eval(const Node& node, const EvalLimits& limits) {
+    StepLimit limit(*impl_, limits.steps);
+    return eval(node);
+}
+
+Expected<Node> Context::run(std::span<const Node> nodes, const EvalLimits& limits) {
+    StepLimit limit(*impl_, limits.steps);
+    return run(nodes);
+}
+
 List<Error> Context::run_autorun(std::span<const Node> commands) {
     impl_->retract_autorun();
     impl_->in_autorun = true;
@@ -505,7 +516,8 @@ void Context::set_stack_budget(size_t bytes) noexcept {
 }
 
 void Context::set_step_budget(uint64_t steps) noexcept {
-    impl_->steps = steps;
+    impl_->set_context_steps(steps, false);
+    impl_->step_budget = steps;
     impl_->steps_out = steps == 0;
 }
 
@@ -518,18 +530,62 @@ void Context::set_step_hook(StepHook hook, void* user) noexcept {
     impl_->step_user = user;
 }
 
-// The decrement that found 0 wrapped: back to 0, so the hook sees what is left and a budget
-// it sets stands; its grant adds to that. A call the hook makes runs on what it set, and
-// cannot ask the hook again. Then one step for the call that asked (D266).
+// Each level's budget left is its count plus its slack, and each level's count is the one
+// inside it plus that one's extra; a decrement moves every level alike. So a change to the
+// Context's own count reads the budgets left from the innermost out, then sets each level's
+// count from the outermost in, as the smaller of the level outside and its budget left.
+namespace {
+uint64_t recount(Context::Impl::StepScope* s, uint64_t context) {
+    if (!s) return context;
+    const uint64_t outer = recount(s->outer, context);
+    const uint64_t count = outer < s->cap ? outer : s->cap;
+    s->extra = outer - count;
+    s->slack = s->cap - count;
+    return count;
+}
+}  // namespace
+
+void Context::Impl::set_context_steps(uint64_t n, bool add) {
+    uint64_t context = steps;
+    for (StepScope* s = step_scope; s; s = s->outer) {
+        s->cap = context + s->slack;
+        context += s->extra;
+    }
+    if (add) n = context > kUnlimitedSteps - n ? kUnlimitedSteps : context + n;
+    steps = recount(step_scope, n);
+}
+
+// The decrement that found 0 wrapped: back to 0. If an evaluation's own budget is what ran
+// out, the call fails and the hook is not asked: that budget is hard. Otherwise the hook sees
+// what is left and a budget it sets stands; its grant adds to that. A call the hook makes
+// runs on what it set, and cannot ask the hook again. Then one step for the call that asked
+// (D266).
 BAKER_COLD bool Context::Impl::more_steps() {
     steps = 0;
+    // The innermost level whose budget left (its count, 0 here, plus its slack) is 0. A
+    // level with slack is held by the one outside it, whose count is then 0 too.
+    auto evaluation_spent = [this] {
+        for (const StepScope* s = step_scope; s; s = s->outer) {
+            if (s->slack == 0 && s->limit != kUnlimitedSteps) {
+                stopped_budget = s->limit;
+                return true;
+            }
+            if (s->extra != 0) break;
+        }
+        return false;
+    };
+    if (evaluation_spent()) return false;
     if (step_hook && !in_step_hook) {
         in_step_hook = true;
         const uint64_t granted = step_hook(step_user, self);
         in_step_hook = false;
-        steps = steps > kUnlimitedSteps - granted ? kUnlimitedSteps : steps + granted;
+        step_budget =
+            step_budget > kUnlimitedSteps - granted ? kUnlimitedSteps : step_budget + granted;
+        set_context_steps(granted, true);
     }
     if (steps == 0) {
+        if (evaluation_spent()) return false;
+        stopped_budget = step_budget;
         steps_out = true;
         return false;
     }

@@ -831,6 +831,17 @@ inline constexpr bool kStepBudget = false;
 inline constexpr bool kStepBudget = true;
 #endif
 
+// A budget for one evaluation: Context::eval, Context::run, eval_request. The evaluation
+// runs on at most `steps` steps, and on no more than the Context has left (steps_left()):
+// what it spends comes off the Context's count too, so a budget for one mod's command nests
+// inside a budget for the frame. When this budget is what runs out, the call fails with a
+// Limit error and the step hook is not asked: it is a hard limit. When the Context's runs
+// out first, the hook is asked as for any call. Either way the Context keeps what it had
+// beyond this budget, so the next call runs.
+struct EvalLimits {
+    uint64_t steps = UINT64_MAX;  // Context::kUnlimitedSteps
+};
+
 class Context {
 public:
     // Everything the Context keeps comes from `allocator`, which must outlive it (D61).
@@ -845,6 +856,8 @@ public:
 
     // A Command runs its function, a Var reads its variable, anything else is itself.
     [[nodiscard]] Expected<Node> eval(const Node& node);
+    // As eval, on at most `limits.steps` steps (EvalLimits).
+    [[nodiscard]] Expected<Node> eval(const Node& node, const EvalLimits& limits);
     // Parses `text` and evaluates each top-level node in order, returning the last value
     // (Int 0 if there is none). The entry point for consoles and remote commands. The
     // text's tree is built in an arena from the Context's allocator: a value kept from the
@@ -868,6 +881,8 @@ public:
     void sync();
     // Evaluates each node of `nodes` in order and returns the last value: runs a script.
     [[nodiscard]] Expected<Node> run(std::span<const Node> nodes);
+    // As run, on at most `limits.steps` steps for all of `nodes` (EvalLimits).
+    [[nodiscard]] Expected<Node> run(std::span<const Node> nodes, const EvalLimits& limits);
 
     // --- Functions. ---
 
@@ -966,15 +981,19 @@ public:
     // runaway {func} from a mod or a live overlay spends it too. When the last step is
     // spent, the hook, if set, is asked for more: it returns how many it grants (it may check
     // the time, or sample the call stack, as a profiler would), and 0 ends the call that ran
-    // out with a Limit error, which unwinds as any error does. The hook sees steps_left() at
-    // 0, and its grant adds to a budget it sets; a call it makes cannot ask it again. Without
-    // a hook the call fails at once. The steps left stay at 0 until set again, so the scripts
-    // that follow fail too: set them once a frame, or before each command a console runs. A
-    // Scheduler's tick stops there: the task that ran out has the error, and the tasks after
-    // it run at the next tick, in order (D266). The default,
-    // kUnlimitedSteps, is never spent in practice. Costs one decrement a call; a build with
-    // BAKER_STEP_BUDGET off (kStepBudget false) compiles the check out, and then
-    // set_step_budget and set_step_hook do nothing and steps_left is kUnlimitedSteps.
+    // out with a Limit error naming the budget ("the step budget of 10000 ran out", grants
+    // included), which unwinds as any error does. The hook sees steps_left() at 0, and its
+    // grant adds to a budget it sets; a call it makes cannot ask it again. Without a hook
+    // the call fails at once. The steps left stay at 0 until set again, so the scripts that
+    // follow fail too: set them once a frame, or before each command a console runs, or give
+    // each evaluation its own budget (EvalLimits), which leaves the Context's count usable.
+    // A Scheduler's tick stops there: the task that ran out has the error, and the tasks
+    // after it run at the next tick, in order (D266). The default, kUnlimitedSteps, is never
+    // spent in practice. Inside an evaluation with EvalLimits, steps_left() is what that
+    // evaluation may still spend, and set_step_budget sets the Context's count beneath it.
+    // Costs one decrement a call; a build with BAKER_STEP_BUDGET off (kStepBudget false)
+    // compiles the check out, and then set_step_budget and set_step_hook do nothing,
+    // steps_left is kUnlimitedSteps and EvalLimits::steps is not enforced.
     static constexpr uint64_t kUnlimitedSteps = UINT64_MAX;
     using StepHook = uint64_t (*)(void* user, Context& ctx);
     void set_step_budget(uint64_t steps) noexcept;
@@ -1087,13 +1106,15 @@ void check(const Config& cfg, const Context& ctx, CheckReport& report,
 [[nodiscard]] Callback<void(const ValidatorStack& stack, const Callback<void(const Error&)>& warn)>
 check_validator(const Context& ctx, const CheckOptions& options = {});
 
-// Evaluates one line from a tool and writes one line of JSON (schema baker.reply/1.2,
+// Evaluates one line from a tool and writes one line of JSON (schema baker.reply/1.3,
 // docs/reply-json.md). A request is (ID {command}), its ID an int, symbol or string that
 // the reply echoes; any other line is evaluated whole, with a null id, as eval(text) would.
 // The reply holds the result's printed form ("text", the authority) and a JSON projection
-// of it ("value"), or the error with its script stack. Never fails: a line that does not
-// parse gets an error reply.
-void eval_request(Context& ctx, std::string_view line, TextSink reply);
+// of it ("value"), or the error with its script stack, and the steps the request spent
+// ("steps"). The request runs within `limits` (EvalLimits). Never fails: a line that does
+// not parse gets an error reply.
+void eval_request(Context& ctx, std::string_view line, TextSink reply,
+                  const EvalLimits& limits = {});
 
 // --- Template definitions. ---
 

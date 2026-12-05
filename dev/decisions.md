@@ -12705,3 +12705,83 @@ rules.* A field a `#shape` marks `(@whole)` is now replaced by the layer that re
   fires inside one; `config.set` of a path inside one is not refused; the shape walk still
   descends into one; `format` and `--baker-mint-ids` are untested with one; the shapes JSON
   does not report `whole`.
+
+## D332. A budget for one evaluation, and the error names the budget
+
+*Step 3 of `dev/requirements-0003-0005.md` (note 0003, §1; owner's answers Q1, Q2): a host
+running script it did not write (a mod, user content, a console request from an authoring
+tool) needs to bound one evaluation, not only the Context, and to be told what ran out.*
+Steps 4–6 (D333–D335) add declared costs, the static bound and atomic evaluation.
+
+- **The rule** (owner's Q1): a step is a call, as D257 counts it; reads of variables,
+  properties and literals stay free. `docs/language.md` states it ("Steps").
+- **The error names the budget.** "the step budget of 10000 ran out", in place of "the
+  step budget ran out (Context::set_step_budget)". The number is what ran out: the
+  Context's budget as `set_step_budget` set it plus every grant the hook made since
+  (`Impl::step_budget`, a cold field), or an evaluation's own budget. Same code (`Limit`),
+  location and stack.
+- **`EvalLimits{steps}`** on `Context::eval(node, limits)`, `Context::run(nodes, limits)`
+  and `eval_request(ctx, line, sink, limits)` (`include/baker/script.hpp`). The existing
+  `eval(node)` and `run(nodes)` are untouched, the zero-overhead form; `eval_request`'s
+  `limits` defaults to unlimited. `atomic` comes with step 6, where it is used, rather than
+  as a field that does nothing.
+- **Nesting.** An evaluation runs on the smaller of its budget and what the level outside
+  it has (the Context, or an enclosing evaluation), and what it spends comes off every
+  level. Only one count is decremented, `Impl::steps`, the innermost; each level
+  (`Impl::StepScope`, on the C++ stack, a list innermost first, made by `StepLimit`) keeps
+  `extra`, what the level outside has beyond it, and `slack`, what its own budget has beyond
+  its count. A decrement moves every level alike, so neither changes and a call pays
+  nothing for them: the hot path is D257's decrement, unchanged. On the way out the level
+  outside is `steps + extra`; what was spent is `limit - (steps + slack)`. A change to the
+  Context's own count (`set_step_budget`, a hook's grant) reads each level's budget left
+  from the innermost out and sets each count from the outermost in
+  (`Impl::set_context_steps`, cold).
+- **Hard per call; the hook for the Context.** When the count runs out, `more_steps` looks
+  for the innermost level whose budget left is 0: if it is an evaluation's, the call fails
+  with that budget named, the hook is not asked, and the Context keeps its `extra` (not left
+  at 0, not `steps_out`), so the next call runs. Otherwise the Context's count is what ran
+  out, and the hook is asked as before (D266): its grant raises the Context's count, and
+  each evaluation inside still runs on no more than its own budget left. If, after the
+  grants, an evaluation's budget is what binds at 0, it is the one named.
+- **`steps_left()`** inside an evaluation with limits is what that evaluation may still
+  spend; `set_step_budget` inside one sets the Context's count beneath it.
+- **The reply, `baker.reply/1.3`.** `eval_request` always runs the request under a
+  `StepLimit` (unlimited by default) and adds `"steps"`, what the request spent, after `value`
+  or `error`; `null` with `BAKER_STEP_BUDGET` off, where nothing is counted. A request that
+  runs out gets the usual error reply, `Limit`, naming the budget. The schema bump reaches
+  `docs/reply-json.md`, the kit's `eval --baker-json` help and `stacks/agent.md`, the
+  stacks' command test, the remote console example's expected output, and the cookbook.
+- **Shipping.** None of it is under `kShipping`: the budget, the error text and the reply
+  work in shipping builds. With `BAKER_STEP_BUDGET` off, `StepLimit` compiles to nothing,
+  `EvalLimits::steps` is not enforced, and the reply's `steps` is `null`.
+- **Determinism.** The count is D257's; the corpus (D326) gains two budgeted requests, one
+  spending 2,091 steps and one running out at 500, so the replies' `steps` and the error
+  text are in the transcript compared across layouts.
+- **Costs.** The call path is unchanged; `tools/count_instructions.py` against main
+  (9feabf5), release, this machine:
+
+  | case | main | D332 | change |
+  |---|---:|---:|---:|
+  | call | 331.0 | 331.0 | 0 |
+  | var | 511.0 | 511.0 | 0 |
+  | overload | 678.0 | 678.0 | 0 |
+  | declared | 531.0 | 531.0 | 0 |
+  | message | 136.0 | 136.0 | 0 |
+  | message_loose | 115.0 | 115.0 | 0 |
+  | handle_all | 4,772.0 | 4,772.0 | 0 |
+  | frame | 200.0 | 200.0 | 0 |
+
+  `eval(node, limits)` adds a `StepLimit` around `eval(node)`: a load, a compare, four
+  stores, and on the way out an add and two stores, no allocation.
+- **Tests.** `tests/script/test_eval.cpp`: the error names the Context's budget; an
+  evaluation's budget nests (spent comes off both, exactly enough succeeds); its stop names
+  it, keeps the stack, does not ask the hook and leaves the Context's count usable; the
+  Context's budget running out first is named and left at 0; the hook's grants inside a
+  budgeted evaluation, and the evaluation's budget named when it binds after them; the
+  Context's budget with grants named; a native evaluating with a budget of its own inside a
+  budgeted evaluation, both ways round. `tests/script/test_request.cpp`: `steps` for one
+  call, nested calls, a whole line, a line that does not parse (0), and a request with a
+  budget that runs out and one that does not. The console tests and every reply
+  expectation carry `steps` (`null` in the plain configuration).
+- **Docs.** `docs/language.md` ("Steps"), `docs/cookbook.md` ("Budgets for script you did
+  not write": the error, a budget for one evaluation), `docs/reply-json.md` (1.3).
