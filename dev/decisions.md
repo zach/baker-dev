@@ -12108,9 +12108,9 @@ the cookbook answer it. No lock was added anywhere. (D326 is a sibling's determi
     its own `TweakRegistry` (`ConfigOptions::tweaks`, which exists) or none. The default is
     `TweakRegistry::global()`: two Configs on two threads with the default both write
     `config_` and bind the same tweaks. ThreadSanitizer reports it at the constructor's
-    `reg->config_ = this`. Changing the default, or refusing a second Config on a registry,
-    is an API change, not made; the cookbook states the rule. The registry's spinlock guards
-    registration and indexing, not reads.
+    `reg->config_ = this`. The owner chose to refuse a second Config on a registry (below);
+    the default stays the global registry, so a game with one Config is unchanged. The
+    registry's spinlock guards registration and indexing, not reads.
   - *Allocators* (`src/data/allocator.cpp`): safe if the host sets `set_default_allocator`
     before any Baker call (it refuses afterwards; its test and the write are not one atomic
     step, so a first use racing it is the host's to avoid) and the allocator it sets is
@@ -12152,6 +12152,15 @@ the cookbook answer it. No lock was added anywhere. (D326 is a sibling's determi
     an atomic and started Winsock for the first; a second console on another thread could
     listen between the first's count and its `WSAStartup`. Each console now starts and
     stops Winsock itself, which counts its callers. Windows only.
+  - *A second Config on one registry* (`src/data/config.cpp`, the owner's choice): the
+    constructor takes the registry under its lock only if no live Config holds it. If one
+    does, the new Config binds no tweaks (`tweak_registry()` is null), `tweaks_refused()` is
+    true, and setting its warning handler reports `Config::registry_refusal()`, which names
+    the fix. The destructor releases the registry under the same lock, so a registry freed
+    by one Config binds the next. Before, a second Config on one thread silently took the
+    tweaks over from the first, and on two threads raced with it. No test or example in the
+    repository made two live Configs on one registry; `test_config.cpp` covers the refusal
+    and the release.
   - *`reference --json`* (`src/host/commands.cpp`) wrote the global registry's tweaks, not
     the Config's; it now writes `cfg.tweak_registry()`'s, and none when the Config has no
     registry.

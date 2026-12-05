@@ -315,6 +315,7 @@ struct Config::Impl {
 
     const Allocator alloc;  // first: the containers below take it
     ConfigOptions options;
+    bool registry_refused = false;   // options.tweaks was another live Config's
     WriteOptions layout{};           // of the text it writes (D263)
     Str cache_dir{alloc};            // options.cache_dir views this
     Str stack_image{alloc};          // options.stack_image views this

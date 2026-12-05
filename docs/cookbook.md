@@ -993,8 +993,9 @@ Everything else belongs to one owner: a Config's layers, sessions, macros, packs
 Context's functions, variables, classes, Scheduler, budgets and sinks. The host's part:
 
 - **Give each Config its own `TweakRegistry`, or none.** `ConfigOptions::tweaks` defaults to
-  `TweakRegistry::global()`, and two Configs bound to one registry race on it and on its
-  tweaks. Make each worker's tweaks in its registry:
+  `TweakRegistry::global()`, and a registry is one live Config's: while one holds it,
+  another made on it binds no tweaks, says so to its warning handler, and answers
+  `tweaks_refused()`. Make each worker's tweaks in its registry:
 
   ```cpp
   baker::TweakRegistry registry;  // the worker's own
