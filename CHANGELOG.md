@@ -3,7 +3,7 @@
 Baker's releases, newest first. Versions follow [semantic versioning](https://semver.org);
 before 1.0.0, a minor version may change the API.
 
-## Unreleased
+## 0.10.0 - 2026-12-06
 
 This release is for script and data you did not write: a step budget for one evaluation,
 declared costs for native functions, a bound on a command's cost before it runs, and an
