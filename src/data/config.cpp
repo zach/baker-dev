@@ -893,6 +893,51 @@ Ref<Array> Config::Impl::scratch_root() const {
     return overlay;
 }
 
+void config_internal::whole_nodes(const Array& field, Vec<Node>& out) {
+    out.clear();
+    for (size_t k = 1; k < field.size(); ++k)
+        if (const Array* m = field[k].try_array(); !(m && !m->tag().empty() && m->tag().is_meta()))
+            out.push_back(field[k]);
+}
+
+bool Config::Impl::whole_at(const Path& path) const {
+    const detail::WholeRules* rules = rules_below(layers.size());
+    if (!rules || path.empty() || path[path.size() - 1].is_index) return false;
+    Symbol chain[Path::kMaxSegments];
+    for (size_t i = 0; i + 1 < path.size(); ++i) {
+        if (path[i].is_index) return false;
+        chain[i] = path[i].name;
+    }
+    return rules->here({chain, path.size() - 1}, path[path.size() - 1].name);
+}
+
+std::optional<Error> Config::Impl::inside_whole(const Path& path) const {
+    const detail::WholeRules* rules = rules_below(layers.size());
+    if (!rules) return std::nullopt;
+    Symbol chain[Path::kMaxSegments];
+    for (size_t i = 0; i + 1 < path.size() && !path[i].is_index; ++i) {
+        if (rules->here({chain, i}, path[i].name))
+            return refused(quoted(path) + " is inside '" + Str(path[i].name.str()) +
+                           "', which is one value ((@whole)): set '" + Str(path[i].name.str()) +
+                           "' whole");
+        chain[i] = path[i].name;
+    }
+    return std::nullopt;
+}
+
+bool Config::Impl::current_whole(const Config& c, const Path& path, Vec<Node>& out) const {
+    Values v;
+    switch (c.scratch_values(path, v)) {
+        case ScratchHit::Found: out.assign(v.begin(), v.end()); return true;
+        case ScratchHit::PastEnd: out.clear(); return false;
+        case ScratchHit::None: break;
+    }
+    detail::Resolved r;
+    if (detail::resolve(*c.root_, path, r) != detail::ResolveStatus::Ok || !r.array) return false;
+    whole_nodes(*r.array, out);
+    return true;
+}
+
 bool Config::Impl::current(const Config& c, const Path& path, Vec<Node>& out) const {
     Values v;
     switch (c.scratch_values(path, v)) {
@@ -1005,6 +1050,30 @@ Ref<Array> Config::Impl::merged() const {
         if (Ref<Array> s = scratch_root())
             r = detail::merge_layer(*r, *s, rules_below(layers.size()), merge_scratch);
     return r;
+}
+
+const Rc<detail::WholeRules>& Config::Impl::gather_rules(size_t n, const Rc<LoadSession>& s) const {
+    const std::span<const ShapeDecl> shapes = s->shapes();
+    const auto declares = [&](Symbol root) {
+        return std::any_of(shapes.begin(), shapes.end(),
+                           [&](const ShapeDecl& d) { return d.root == root; });
+    };
+    Vec<Symbol> off(alloc);
+    for (size_t j = 0; j < n; ++j)
+        if (!layers[j].options.enabled && layers[j].root && declares(layers[j].root->file()))
+            off.push_back(layers[j].root->file());
+    if (off.empty()) return detail::SessionAccess::whole_rules_ref(*s);
+    for (const GatheredRules& g : gathered)
+        if (g.session.get() == s.get() && g.off == off) return g.rules;
+    Vec<ShapeDecl> kept(alloc);
+    for (const ShapeDecl& d : shapes)
+        if (std::find(off.begin(), off.end(), d.root) == off.end()) kept.push_back(d);
+    if (gathered.size() >= 8) gathered.clear();
+    GatheredRules& g = gathered.emplace_back(alloc);
+    g.session = s;
+    g.off = std::move(off);
+    g.rules = detail::build_whole_rules({kept.data(), kept.size()}, *s, alloc);
+    return g.rules;
 }
 
 void Config::Impl::refresh_read() {
@@ -1293,7 +1362,7 @@ Expected<void> Config::Impl::push_read(Config& c, LayerState&& layer, LayerOptio
             const Ref<Array> stack = merged_below(*at);
             Vec<Node> v(alloc);
             Vec<Error> found(alloc);
-            for (const Leaf& leaf : leaves_of(*layer.root))
+            for (const Leaf& leaf : leaves_of(*layer.root, rules_below(*at)))
                 row_warnings(*leaf.holder, leaf.path,
                              below_nodes(*stack, Path(leaf.path), *leaf.holder, v) ? &v : nullptr,
                              *stack, found);
@@ -2015,6 +2084,7 @@ Expected<void> Config::set(const Path& path, std::span<const Node> values) {
         if (path[i].is_index)
             return Unexpected(
                 refused("cannot set a value inside an indexed element: " + quoted(path)));
+    if (auto e = impl_->inside_whole(path)) return Unexpected(std::move(*e));
     if (!last_is_index(path)) {
         impl_->put(*this, path, values);
         return {};

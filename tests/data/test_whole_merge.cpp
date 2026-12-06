@@ -130,6 +130,95 @@ TEST_CASE("a keyed shape at a path governs its records' whole fields there only"
     CHECK(s.at("notes/t1/when") == "(when (all a) (any b))");
 }
 
+TEST_CASE("a whole field of a shape that is another field's type is whole where it is reached") {
+    // `condition` is reached only as the type of a quest rule's `when` and of its list
+    // `alts`, and through `book`'s `rule` field, a record of `rule` by its tag.
+    const char* shapes =
+        "#shape (condition (expr any (@whole)) (all (list condition)))\n"
+        "#shape (rule (@at quests) (@keyed) (when condition) (alts (list condition)))\n"
+        "#shape (book (rule rule))\n";
+    Stack s{{"rules", shapes},
+            {"base",
+             "(quests (q1 (when (expr (all a b))) (alts (x (expr (all c))) (y (expr (not d))))))\n"
+             "(book (rule (when (expr (all e)))))\n"
+             "(loose (when (expr (all f))))"},
+            {"mod",
+             "(quests (q1 (when (expr (any z))) (alts (x (expr (any w))))))\n"
+             "(book (rule (when (expr (any v)))))\n"
+             "(loose (when (expr (any u))))"}};
+    CHECK(s.at("quests/q1/when/expr") == "(expr (any z))");
+    CHECK(s.at("quests/q1/alts/x/expr") == "(expr (any w))");
+    CHECK(s.at("quests/q1/alts/y/expr") == "(expr (not d))");
+    CHECK(s.at("book/rule/when/expr") == "(expr (any v))");
+    // Not a place the type reaches: merged by tag.
+    CHECK(s.at("loose/when/expr") == "(expr (all f) (any u))");
+}
+
+TEST_CASE("a recursive shape type is followed once, and the stack still merges") {
+    // `condition` holds itself; the rules reach its first level under `when`.
+    const char* shapes =
+        "#shape (condition (expr any (@whole)) (inner condition))\n"
+        "#shape (rule (when condition))\n";
+    Stack s{{"rules", shapes},
+            {"base", "(rule (when (expr (all a)) (inner (expr (all b)))))"},
+            {"mod", "(rule (when (expr (any c)) (inner (expr (any d)))))"}};
+    CHECK(s.at("rule/when/expr") == "(expr (any c))");
+    CHECK(s.at("rule/when/inner/expr") == "(expr (all b) (any d))");
+}
+
+TEST_CASE("a layer pushed disabled declares no rules") {
+    Stack s{{"base", "(rule (cond (all a)))"}};
+    REQUIRE(s.cfg.push_layer_text("rules", kRules, {.enabled = false}));
+    REQUIRE(s.cfg.push_layer_text("mod", "(rule (cond (any b)))"));
+    CHECK(s.at("rule/cond") == "(cond (all a) (any b))");
+    // Its forms are still read: another layer's (@when) or a toggle may enable it.
+    Stack on{
+        {"base", "(rule (cond (all a)))"}, {"rules", kRules}, {"mod", "(rule (cond (any b)))"}};
+    CHECK(on.at("rule/cond") == "(cond (any b))");
+}
+
+BAKER_DEV_TEST_CASE(
+    "toggling a layer off takes its rules out of the merge, and on puts them back") {
+    Stack s{{"rules", kRules},
+            {"base", "(rule (cond (all a)) (other (all a)))"},
+            {"mod", "(rule (cond (any b)))"}};
+    CHECK(s.at("rule/cond") == "(cond (any b))");
+    REQUIRE(s.cfg.set_layer_enabled("rules", false));
+    CHECK(s.at("rule/cond") == "(cond (all a) (any b))");
+    REQUIRE(s.cfg.set_layer_enabled("rules", true));
+    CHECK(s.at("rule/cond") == "(cond (any b))");
+    // A rule two layers declare holds while either is enabled.
+    Stack two{{"rules", kRules},
+              {"again", kRules},
+              {"base", "(rule (cond (all a)))"},
+              {"mod", "(rule (cond (any b)))"}};
+    REQUIRE(two.cfg.set_layer_enabled("rules", false));
+    CHECK(two.at("rule/cond") == "(cond (any b))");
+    REQUIRE(two.cfg.set_layer_enabled("again", false));
+    CHECK(two.at("rule/cond") == "(cond (all a) (any b))");
+    // A layer's (when ...) condition is the same toggle.
+    Stack when{{"base", "(rule (cond (all a)))"}};
+    REQUIRE(when.cfg.push_layer_text("rules", kRules, {.when = "STRICT"}));
+    REQUIRE(when.cfg.push_layer_text("mod", "(rule (cond (any b)))"));
+    CHECK(when.at("rule/cond") == "(cond (all a) (any b))");
+    const std::string_view strict[] = {"STRICT"};
+    REQUIRE(when.cfg.set_defines(strict));
+    CHECK(when.at("rule/cond") == "(cond (any b))");
+    // A check against the stack merges under the enabled layers' rules only.
+    REQUIRE(s.cfg.set_layer_enabled("rules", false));
+    std::string seen;
+    s.cfg.add_validator(
+        [&](const ValidatorStack& stack, const Callback<void(const Error&)>&) {
+            if (const Array* a = find(stack.root, "rule/cond")) seen = to_string(*a);
+        },
+        {.any_thread = true});
+    REQUIRE(ok(s.cfg.check_layer_text("hotfix", "(rule (cond (not c)))")).ok());
+    CHECK(seen == "(cond (all a) (any b) (not c))");
+    const LayerChecker checker = s.cfg.checker();
+    REQUIRE(ok(checker.check_text("hotfix", "(rule (cond (not x)))")).ok());
+    CHECK(seen == "(cond (all a) (any b) (not x))");
+}
+
 TEST_CASE("a cached layer and the stack image give the tree the text gives") {
     test::TempDir dir;
     const std::string rules =
@@ -199,4 +288,78 @@ BAKER_DEV_TEST_CASE("promote merges the stack under the source under the rules")
     auto report = cfg.promote("mid", "top");
     REQUIRE(report);
     CHECK(to_string(*find(*cfg.root(), "rule/cond")) == "(cond (any b))");
+}
+
+// --- The tools (D336). ---
+
+TEST_CASE("a check shows a whole field as one row, and warns of no fold inside one") {
+    Stack s{{"rules", kRules}, {"base", "(rule (cond (all a) (all b)) (other (all a) (all b)))"}};
+    const LayerReport r =
+        ok(s.cfg.check_layer_text("mod", "(rule (cond (all c) (any d) (any e)) (other (all c)))"));
+    REQUIRE(r.ok());
+    std::vector<std::string> rows;
+    for (const LayerEffectEntry& e : r.effect) {
+        std::string row(e.path->view());
+        for (const Node& v : e.values.nodes()) row += " " + to_string(v);
+        if (e.below) {
+            row += " /";
+            for (const Node& v : e.below->nodes()) row += " " + to_string(v);
+        }
+        rows.push_back(row);
+    }
+    CHECK(rows == std::vector<std::string>{"rule.cond (all c) (any d) (any e) / (all a) (all b)",
+                                           "rule.other.all c / a"});
+    // The undeclared field's list folds, and is warned of; the whole field's is its value. A
+    // fold warning is for the tools: a shipping build gives none.
+    std::vector<std::string> warned;
+    for (const Error& w : r.warnings) warned.emplace_back(w.path());
+    if constexpr (!kShipping) CHECK(warned == std::vector<std::string>{"rule.other.all"});
+    if constexpr (kShipping) CHECK(warned.empty());
+}
+
+BAKER_DEV_TEST_CASE("config.set sets a whole field whole, and refuses a path inside one") {
+    Stack s{{"rules", kRules}, {"base", "(rule (cond (all a (not b))) (other (all a)))"}};
+    const auto inside = s.cfg.set(Path("rule.cond.all"), Node(int64_t{1}));
+    REQUIRE_FALSE(inside);
+    CHECK(std::string(inside.error().message()) ==
+          "'rule/cond/all' is inside 'cond', which is one value ((@whole)): set 'cond' whole");
+    CHECK_FALSE(s.cfg.set("rule.cond.all.not", Node(int64_t{1})));
+    // An undeclared field's keys are set as before.
+    CHECK(s.cfg.set("rule.other.all", Node(Symbol("z"))));
+    Ref<Array> any = ok(read_string("(any c d)", "v.dta"));
+    REQUIRE(s.cfg.set(Path("rule.cond"), std::span<const Node>(any->nodes())));
+    s.cfg.apply_edits();
+    CHECK(s.at("rule/cond") == "(cond (any c d))");
+    CHECK(s.at("rule/other") == "(other (all z))");
+}
+
+BAKER_DEV_TEST_CASE("write-back writes a whole field whole, and refuses a path inside one") {
+    test::TempDir dir;
+    Config cfg({.edit_mode = true, .tweaks = nullptr});
+    REQUIRE(cfg.push_layer("rules", dir.write("rules.dta", kRules)));
+    REQUIRE(cfg.push_layer("base",
+                           dir.write("base.dta", "(rule (cond (all a (not b)) (@desc \"d\")))\n")));
+    Ref<Array> any = ok(read_string("(any c d) e", "v.dta"));
+    REQUIRE(cfg.set(Path("rule.cond"), std::span<const Node>(any->nodes())));
+    REQUIRE(ok(cfg.write_back(Path("rule.cond"))).refused.empty());
+    CHECK(dir.read("base.dta") == "(rule (cond (any c d) e (@desc \"d\")))\n");
+    CHECK(to_string(*find(*cfg.root(), "rule/cond")) == "(cond (any c d) e (@desc \"d\"))");
+    const auto inside = cfg.write_back_to(Path("rule.cond.any"), "base");
+    REQUIRE_FALSE(inside);
+    CHECK(std::string(inside.error().message()).find("is inside 'cond', which is one value") !=
+          std::string::npos);
+}
+
+BAKER_DEV_TEST_CASE("promote writes a whole field whole") {
+    test::TempDir dir;
+    Config cfg({.edit_mode = true, .tweaks = nullptr});
+    REQUIRE(cfg.push_layer("rules", dir.write("rules.dta", kRules)));
+    REQUIRE(cfg.push_layer("base", dir.write("base.dta", "(rule (cond (all a (not b))))\n")));
+    REQUIRE(cfg.push_layer("mod", dir.write("mod.dta", "(rule (cond (any c) (all d)))\n")));
+    auto report = cfg.promote("mod", "base");
+    REQUIRE(report);
+    CHECK(report->refused.empty());
+    CHECK(dir.read("base.dta") == "(rule (cond (any c) (all d)))\n");
+    REQUIRE(cfg.set_layer_enabled("mod", false));
+    CHECK(to_string(*find(*cfg.root(), "rule/cond")) == "(cond (any c) (all d))");
 }

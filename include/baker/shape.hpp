@@ -29,7 +29,10 @@
 //   #shape (trigger (@at quests * triggers) (@keyed) (when any (@whole)))
 //
 // A declaration governs the merges of the layers above the one that declares it, and
-// scratch, never the merge of its own layer or those below (D330).
+// scratch, never the merge of its own layer or those below (D330), and only while its layer
+// is enabled. The field is whole wherever its shape governs, as another field's type too, a
+// shape that holds itself followed one level (D336). Tools treat it as one value: one row,
+// not entered by the check, and set or written whole, never at a path inside it.
 //
 // A shape marked (@view) generates a C++ view, a struct read from its records
 // (D269, D277): a field marked (@view no) stays out of the struct, an
@@ -341,7 +344,7 @@ void each_ruled(
 // baker::script warns once that the shapes hold rules it cannot check.
 [[nodiscard]] Config::Validator validator();
 
-// The shapes of `shapes` as JSON (schema baker.shapes/1.8, docs/reference-json.md), sorted by
+// The shapes of `shapes` as JSON (schema baker.shapes/1.9, docs/reference-json.md), sorted by
 // name: each shape's place, keyed or not, and its fields with their types, ranges, steps,
 // kinds, documentation, and where they are declared, and its rules. For editors and agents.
 void write_json(const Set& shapes, TextSink out);

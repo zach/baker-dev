@@ -12385,7 +12385,8 @@ rules.* A field a `#shape` marks `(@whole)` is now replaced by the layer that re
   it whole, as a new key. The rules are those of the layers *read* below, enabled or not, as
   the note has them built at read; a disabled layer's `#shape` still governs above it, as its
   macros still reach the layers above. The shape check reads enabled layers only; the two
-  differ only for a stack that disables the layer declaring a rule.
+  differ only for a stack that disables the layer declaring a rule. (Revised by D336: the owner
+  chose enabled layers only, as the shape check.)
 - **One helper.** `detail::merge_layer(stack, layer, rules, scratch)` (`whole.hpp`) sets
   `MergeScratch::whole` for one merge, and `Impl::merged_below(i, skip)` merges the enabled
   layers below *i*, each under its rules. Every merge of layers goes through them:
@@ -12474,3 +12475,129 @@ rules.* A field a `#shape` marks `(@whole)` is now replaced by the layer that re
   fires inside one; `config.set` of a path inside one is not refused; the shape walk still
   descends into one; `format` and `--baker-mint-ids` are untested with one; the shapes JSON
   does not report `whole`.
+
+## D336. `(@whole)` rules from enabled layers, through field types, and in the tools
+
+*Step 9 of `dev/requirements-0003-0005.md` (note 0005), with the owner's two answers to what
+D331 left open.* The rules now come from enabled layers only and follow nested shape types.
+The tools read a whole field as one value.
+
+- **Enabled layers only (the owner).** A disabled layer's `#shape` no longer governs, which
+  revises D331's choice: the merge's rules are the shape check's. Turning a layer off takes
+  its rules out of the merge, and a toggle re-merges each layer above it under the rules
+  gathered again from the enabled layers below.
+  - `Impl::shared_rules_below(i)` finds the session after the highest layer below *i* that
+    has one. A session in which no form ever marked `(@whole)` returns null. That is the
+    free path: one flag test, and the merge runs `run<false>` as before.
+  - Otherwise `gather_rules` lists the disabled layers below that declare a `#shape`.
+    - With none, it returns the session's rules unchanged.
+    - With some, it builds the rules from that session's shape forms with those layers'
+      forms left out. The result is cached on the Config by session and off-list, eight
+      entries at most, so toggling between two states rebuilds nothing.
+  - `LoadSession` keeps `whole_marked`, set by any form that marks `(@whole)`, even one the
+    pack rule refuses. So a session whose only marking layer is off still knows to look.
+  - The image replay records the shape forms of a stack whose read session is marked, so an
+    image keeps a layer's forms to drop when that layer is disabled.
+- **Nested types (the owner).** A `(@whole)` field of a shape reached only as another field's
+  type governs at every path that type reaches. This covers types reached through
+  `(list S)` and keyed records. The rule compiler (`build_whole_rules`, `places_of`)
+  expands each shape's own place, its `(@at ...)`, `(@keyed)` or name, through every field
+  whose type is that shape:
+  - a field `g` of type `S` adds `parent places + g`;
+  - a `(list S)` field adds `parent places + g *`.
+  - The merge and the shape walk's matching are unchanged: a rule is still a path matched
+    against the chain of tags.
+  - *Cycles.* The expansion keeps a stack of the shapes it is inside. A shape reached again
+    stops there, so a shape that holds itself, such as `(condition (all (list condition)))`,
+    is followed one level: the field is whole at the first level, and the copy inside a
+    replaced value is replaced with it.
+  - A field that is itself whole is not followed: nothing inside it merges.
+  - Each shape has at most 256 places (`kMaxPlaces`), a bound on a pathological diamond of
+    types.
+  - `WholeRules::shapes` lists every shape the expansion passed through. A `#shape` that
+    redeclares one of them, or adds a field of a user shape's type, rebuilds the rules
+    (`touches_rules`).
+- **Step 9: the tools treat a whole field as one value.**
+  - *Rows.* `collect_leaves` (and so `leaves_of`, the layer check's effect, `layer_effect`,
+    `diff` and `promote`'s rows) emits a whole field as one leaf, `Leaf::whole`.
+    - Its values are its children, tagged or not; its metadata are rows of their own.
+    - The walk does not enter it.
+    - `explain` of a whole field shows each layer's value whole.
+    - The rules are those below the layer in question; `diff` and `explain` use the top's.
+    - `collect_leaves` and `folds` are templates on whether there are rules, so a stack
+      without them runs the walk as before.
+  - *Folds.* The fold warning (D291) does not fire at or inside a whole field: the rows it
+    holds are its value, not records.
+  - *Edits.*
+    - `Config::set` of a path inside a whole field is refused, naming the field: `'rule/cond/all' is
+      inside 'cond', which is one value ((@whole)): set 'cond' whole`. So is a write-back.
+    - Writing back the whole field itself replaces its row whole: the plan's targets
+      include its tagged children.
+    - `promote` writes a promoted whole field whole.
+  - *The shape walk.* `shape::check`'s instance walk checks a whole field by its type and
+    seals its array: `walk`, `here`, `step` and `along` do not descend into it. A rule's
+    `RuleWalker` seals the whole fields of every shape that marks one, by the shape's own
+    place.
+  - *Format and IDs.* `format` lays a whole expression out as a list (test). The host's
+    `--baker-mint-ids` refuses a table inside a whole field: `format: 'X' is inside 'F',
+    which is one value ((@whole)): its children are not records`. An ID would make the
+    value's rows look like records that merge one by one.
+  - *JSON.* The shapes document is `baker.shapes` 1.9, with `"whole": true|false` on each
+    field (`docs/reference-json.md`).
+- **One file moved.** `leaves_of` and its walk moved from `config_write.cpp` to
+  `config_leaves.cpp`. GCC was at its unit inlining budget in `config_write.cpp`
+  (`-fopt-info-inline-missed` reports `inline-unit-growth limit reached` there at the base
+  as well). Adding step 9's write-back code to that file pushed `Array::tag`, `rows_tagged`,
+  `has_values` and the leaf `push_back` out of line in the walk: `check` was +0.85%, and
+  +0.95% to +1.2% with the ruled instantiation removed or the old function copied verbatim. In a
+  file of its own the walk inlines as it did before, slightly better.
+- **Tests.**
+  - `tests/shape/test_whole.cpp`:
+    - nested and cyclic types, in both declaration orders;
+    - `whole_marked`;
+    - the shape walk not entering a whole field;
+    - the agreement test's independent expansion of places over `shape::Set`.
+  - `tests/data/test_whole_merge.cpp`:
+    - a nested type's whole field merged;
+    - a recursive type;
+    - a layer pushed disabled, toggled, under `(when ...)`, checked, and through a
+      `LayerChecker`;
+    - check rows, with no fold warning inside;
+    - the `config.set` refusal;
+    - write-back whole, and its refusal;
+    - promote whole.
+  - `tests/tools/test_whole_tools.cpp` (new): `layer_effect`, `diff`, `explain`, and
+    `format`'s layout.
+  - `tests/tools/test_rules.cpp`: a rule does not read inside a whole field.
+  - `tests/host/test_commands.py`: the JSON version, `whole`, and the mint refusal.
+  - `tests/shape/test_shape.cpp`: the JSON.
+- **Numbers.** `tools/count_instructions.py` against step 8's merge (1f3199b), instructions
+  per operation:
+
+  | case | 1f3199b | D336 | change |
+  |---|---:|---:|---:|
+  | parse | 1,915,962 | 1,915,873 | −0.00% |
+  | merge | 1,226,446 | 1,226,494 | +0.00% |
+  | merge_pinned | 1,366,708 | 1,366,555 | −0.01% |
+  | merge_append | 1,673,546 | 1,672,683 | −0.05% |
+  | merge_stack | 560,955 | 561,195 | +0.04% |
+  | merge_ruled | 614,017 | 614,230 | +0.03% |
+  | merge_whole | 659,908 | 660,430 | +0.08% |
+  | check | 3,925,123 | 3,918,612 | −0.17% |
+  | check_pinned | 4,527,365 | 4,520,679 | −0.15% |
+  | lookup | 211 | 211 | 0 |
+  | set | 688 | 688 | 0 |
+
+  - Every merge case is within the ±0.1% the same binaries move between runs (D331).
+    `merge_stack` is the toggle path with no rule.
+  - `check` and `check_pinned` gain a little from the moved walk.
+  - A new driver case, `merge_rules_off`, toggles a layer that holds only `merge_whole`'s
+    rule, under the table and the restating layer. Each op re-merges both with the rules
+    on or off, gathered or found in the cache: 1,224,090 an op. The base cannot build it,
+    so there is no change to report; two `merge_whole`-sized merges are about 1.32M.
+- **Left open.**
+  - A recursive type is followed one level. A deeper copy is whole only inside a value
+    replaced above it, not as a key of its own.
+  - `RuleWalker` seals by a shape's own place, not through nested types.
+  - `config.set`, write-back and `diff` read the top of the stack's rules.
+  - `CHANGELOG.md` is step 10's.

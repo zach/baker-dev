@@ -186,6 +186,20 @@ int merge_stack_n(std::string_view shape, std::string_view over, long n) {
     }
     return 0;
 }
+// The stack of merge_whole with its rule in a layer of its own, which is toggled: each merge
+// gathers the rules of the enabled layers anew, or finds them gathered (D336).
+std::string tags_text();
+int merge_rules_off_n(long n) {
+    baker::Config cfg({.edit_mode = false, .tweaks = nullptr});
+    if (!cfg.push_layer_text("rules", "#shape (item (@at shop) (@keyed) (tags any (@whole)))\n") ||
+        !cfg.push_layer_text("table", table_text()) || !cfg.push_layer_text("over", tags_text()))
+        return 2;
+    for (long i = 0; i < n; ++i) {
+        if (!cfg.set_layer_enabled("rules", (i & 1) != 0)) return 2;
+        g_sink = static_cast<double>(cfg.root()->size());
+    }
+    return 0;
+}
 // The 400 items, each restating its list as (tags x y).
 std::string tags_text() {
     std::string s = "(shop\n";
@@ -235,6 +249,8 @@ int main(int argc, char** argv) {
     } else if (which == "merge_whole") {  // 400 lists restated, the field (@whole)
         return merge_stack_n("#shape (item (@at shop) (@keyed) (tags any (@whole)))\n", tags_text(),
                              n);
+    } else if (which == "merge_rules_off") {  // merge_whole's rule toggled, a layer of its own
+        return merge_rules_off_n(n);
     } else if (which == "check") {  // Config::check_layer of the 400 prices on the table
         return check_n(overlay_text(false), n);
     } else if (which == "check_pinned") {  // the same, each row pinned (@was v)
@@ -300,7 +316,8 @@ int main(int argc, char** argv) {
     } else {
         std::fprintf(stderr,
                      "usage: baker_count CASE N; cases: parse lookup lookup_text set merge "
-                     "merge_pinned merge_append merge_stack merge_ruled merge_whole check "
+                     "merge_pinned merge_append merge_stack merge_ruled merge_whole "
+                     "merge_rules_off check "
                      "check_pinned call overload%s message "
                      "message_loose handle_all%s\n",
                      BAKER_COUNT_DECLARED ? " declared" : "", BAKER_COUNT_HOST ? " frame" : "");

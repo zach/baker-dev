@@ -2,6 +2,7 @@
 #include "merge.hpp"
 
 #include <algorithm>
+#include <array>
 #include <optional>
 
 namespace baker::detail {
@@ -9,7 +10,10 @@ namespace baker::detail {
 namespace {
 
 struct Words {
-    Symbol whole{"@whole"}, at{"@at"}, keyed{"@keyed"};
+    Symbol whole{"@whole"}, at{"@at"}, keyed{"@keyed"}, list{"list"}, any{"*"};
+    std::array<Symbol, 7> builtins{Symbol("int"),    Symbol("float"),  Symbol("bool"),
+                                   Symbol("symbol"), Symbol("string"), Symbol("any"),
+                                   Symbol("curve")};
 };
 const Words& words() {
     static const Words w;
@@ -39,38 +43,117 @@ const Array* field_in(const Node& n) noexcept {
     return tag.empty() || tag.is_meta() ? nullptr : f;
 }
 
+bool marked(const Array& f) noexcept {
+    return f.meta_first() && f.meta(words().whole);
+}
+
+// A field's type as far as the rules read it: the shape it names, if it may name one (a
+// symbol that is no built-in type), and whether it is a (list SHAPE); `key` tells two types
+// apart, for the pack rule.
+struct TypeOf {
+    Symbol shape;
+    bool list = false;
+    Symbol key;
+};
+TypeOf type_of(const Array& f) noexcept {
+    const Words& w = words();
+    const auto user = [&](Symbol t) {
+        return std::find(w.builtins.begin(), w.builtins.end(), t) == w.builtins.end();
+    };
+    if (const auto t = f[1].try_sym()) return {user(*t) ? *t : Symbol(), false, *t};
+    const Array* l = f[1].try_array();
+    if (!l || l->empty()) return {};
+    if (l->tag() == w.list && l->size() > 1)
+        if (const auto e = (*l)[1].try_sym()) return {user(*e) ? *e : Symbol(), true, *e};
+    return {Symbol(), false, l->tag()};
+}
+
 std::optional<uint32_t> rank_of(const LoadSession& packs, Symbol file) noexcept {
     const Pack* p = packs.pack_of(file);
     return p ? std::optional<uint32_t>(p->rank) : std::nullopt;
 }
 
+// Each shape as the forms so far declare it: its place, and every field it declares, with
+// the file that declared it last, whether it is whole, and its type.
+struct Held {
+    Symbol field, file;
+    bool whole = false;
+    TypeOf type;
+};
+struct Declared {
+    explicit Declared(const Allocator& a) : at(a), fields(a) {}
+    Symbol name;
+    Vec<Symbol> at;
+    bool keyed = false;
+    Vec<Held> fields;
+};
+
+// A place a shape's records are found: as WholeRule's path and anchored.
+struct Place {
+    explicit Place(const Allocator& a) : path(a) {}
+    Vec<Symbol> path;
+    bool anchored = false;
+};
+
+// Places past this many for one shape are not followed: a type graph that reaches a shape by
+// so many routes is not data a person writes.
+constexpr size_t kMaxPlaces = 256;
+
+// The places of `declared[s]`: its own, and, for each field of another shape whose type it
+// is, that shape's places and the field (and, for a list, any tag below it). `stack` holds
+// the shapes the walk is inside: one reached again is a cycle, which adds nothing. `seen`
+// marks every shape the walk passed through.
+void places_of(const Vec<Declared>& declared, size_t s, Vec<size_t>& stack, Vec<Place>& out,
+               Vec<uint8_t>& seen, const Allocator& alloc) {
+    const Declared& d = declared[s];
+    seen[s] = 1;
+    if (out.size() >= kMaxPlaces) return;
+    Place own(alloc);
+    own.path = d.at;
+    own.path.push_back(d.keyed ? words().any : d.name);
+    own.anchored = d.keyed || !d.at.empty();
+    out.push_back(std::move(own));
+    stack.push_back(s);
+    Vec<Place> outer(alloc);
+    for (size_t p = 0; p < declared.size(); ++p) {
+        if (std::find(stack.begin(), stack.end(), p) != stack.end()) continue;
+        for (const Held& g : declared[p].fields) {
+            // A whole field is replaced, never merged into: nothing below it is a rule's.
+            if (g.whole || g.type.shape != d.name) continue;
+            outer.clear();
+            places_of(declared, p, stack, outer, seen, alloc);
+            for (Place& q : outer) {
+                if (out.size() >= kMaxPlaces) break;
+                q.path.push_back(g.field);
+                if (g.type.list) q.path.push_back(words().any);
+                out.push_back(std::move(q));
+            }
+        }
+    }
+    stack.pop_back();
+}
+
 }  // namespace
 
-bool touches_rules(const Array& form, const WholeRules* rules) noexcept {
-    if (rules)
-        for (const WholeRule& r : rules->rules)
-            if (r.shape == form.tag()) return true;
-    const Words& w = words();
+bool marks_whole(const Array& form) noexcept {
     for (const Node& n : form.nodes().subspan(1))
-        if (const Array* f = field_in(n); f && f->meta_first() && f->meta(w.whole)) return true;
+        if (const Array* f = field_in(n); f && marked(*f)) return true;
+    return false;
+}
+
+bool touches_rules(const Array& form, bool marked, const WholeRules* rules) noexcept {
+    if (marks_whole(form)) return true;
+    if (!marked) return false;
+    if (!rules) return true;
+    if (std::find(rules->shapes.begin(), rules->shapes.end(), form.tag()) != rules->shapes.end())
+        return true;
+    for (const Node& n : form.nodes().subspan(1))
+        if (const Array* f = field_in(n); f && !type_of(*f).shape.empty()) return true;
     return false;
 }
 
 Rc<WholeRules> build_whole_rules(std::span<const ShapeDecl> shapes, const LoadSession& packs,
                                  const Allocator& alloc) {
-    // Each shape as the forms so far declare it: its place, and every field it declares with
-    // the file that declared it last and whether it is whole (a pack's rank is the file's).
-    struct Held {
-        Symbol field, file;
-        bool whole = false;
-    };
-    struct Declared {
-        explicit Declared(const Allocator& a) : at(a), fields(a) {}
-        Symbol name;
-        Vec<Symbol> at;
-        bool keyed = false;
-        Vec<Held> fields;
-    };
     const Words& w = words();
     Vec<Declared> declared(alloc);
     bool any = false;
@@ -95,21 +178,26 @@ Rc<WholeRules> build_whole_rules(std::span<const ShapeDecl> shapes, const LoadSe
             } else if (tag == w.at) {
                 path_of(c->values(), s->at);
             } else if (const Array* f = field_in(n)) {
-                const bool marked = f->meta_first() && f->meta(w.whole);
+                const bool mark = marked(*f);
+                const TypeOf type = type_of(*f);
                 auto h = std::find_if(s->fields.begin(), s->fields.end(),
                                       [&](const Held& x) { return x.field == tag; });
                 if (h == s->fields.end()) {
-                    s->fields.push_back({tag, f->file(), marked});
-                    any = any || marked;
+                    s->fields.push_back({tag, f->file(), mark, type});
+                    any = any || mark;
                     continue;
                 }
-                const bool whole = h->whole || marked;
+                const bool whole = h->whole || mark;
                 const auto held = rank_of(packs, h->file);
                 const auto next = rank_of(packs, f->file());
-                // A softer pack may not add (@whole) to a harder pack's field (D145).
-                if (held && next && *next > *held && whole != h->whole) continue;
+                // A softer pack may not add (@whole) to a harder pack's field, or change its
+                // type (D145).
+                if (held && next && *next > *held &&
+                    (whole != h->whole || type.key != h->type.key || type.list != h->type.list))
+                    continue;
                 h->file = f->file();
                 h->whole = whole;
+                h->type = type;
                 any = any || whole;
             }
         }
@@ -121,31 +209,40 @@ Rc<WholeRules> build_whole_rules(std::span<const ShapeDecl> shapes, const LoadSe
         if ((i >> 6) >= rules->names.size()) rules->names.resize((i >> 6) + 1, 0);
         rules->names[i >> 6] |= uint64_t{1} << (i & 63);
     };
-    for (const Declared& s : declared)
-        for (const Held& h : s.fields) {
+    Vec<size_t> stack(alloc);
+    Vec<Place> places(alloc);
+    Vec<uint8_t> seen(declared.size(), 0, alloc);
+    for (size_t s = 0; s < declared.size(); ++s) {
+        const Declared& d = declared[s];
+        if (std::none_of(d.fields.begin(), d.fields.end(), [](const Held& h) { return h.whole; }))
+            continue;
+        places.clear();
+        places_of(declared, s, stack, places, seen, alloc);
+        for (const Held& h : d.fields) {
             if (!h.whole) continue;
-            WholeRule r(alloc);
-            r.shape = s.name;
-            r.at = s.at;
-            r.keyed = s.keyed;
-            r.field = h.field;
             mention(h.field);
-            rules->rules.push_back(std::move(r));
+            for (const Place& p : places) {
+                WholeRule r(alloc);
+                r.path = p.path;
+                r.anchored = p.anchored;
+                r.field = h.field;
+                rules->rules.push_back(std::move(r));
+            }
         }
+    }
+    for (size_t s = 0; s < declared.size(); ++s)
+        if (seen[s] != 0) rules->shapes.push_back(declared[s].name);
     return rules;
 }
 
 bool WholeRules::governs(std::span<const Symbol> chain, Symbol field) const noexcept {
-    if (chain.empty()) return false;  // a child of the root: no record holds it
     static const Symbol any("*");
-    const Symbol parent = chain.back();
-    const std::span<const Symbol> above = chain.first(chain.size() - 1);
     for (const WholeRule& r : rules) {
-        if (r.field != field || (!r.keyed && r.shape != parent)) continue;
-        if (!r.keyed && r.at.empty()) return true;  // by its tag, anywhere
-        if (r.at.size() != above.size()) continue;
+        if (r.field != field || r.path.size() > chain.size()) continue;
+        if (r.anchored && r.path.size() != chain.size()) continue;
+        const Symbol* c = chain.data() + (chain.size() - r.path.size());
         bool at = true;
-        for (size_t i = 0; i < above.size() && at; ++i) at = r.at[i] == any || r.at[i] == above[i];
+        for (size_t i = 0; i < r.path.size() && at; ++i) at = r.path[i] == any || r.path[i] == c[i];
         if (at) return true;
     }
     return false;

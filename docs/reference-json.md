@@ -1,4 +1,4 @@
-# The vocabulary as JSON: `baker.reference/1.6`, `baker.tweaks/1.6`, `baker.shapes/1.8`
+# The vocabulary as JSON: `baker.reference/1.6`, `baker.tweaks/1.6`, `baker.shapes/1.9`
 
 Three documents describe what a program's data and script may say, for editors, agents,
 and other tools that should not scrape the Markdown reference:
@@ -7,7 +7,7 @@ and other tools that should not scrape the Markdown reference:
 |---|---|---|
 | `baker.reference/1.6` | `baker::tools::write_reference_json(ctx, sink, &session)` | `baker::tools` |
 | `baker.tweaks/1.6` | `baker::write_json(registry, sink)` | `baker::data` |
-| `baker.shapes/1.8` | `baker::shape::write_json(shapes, sink)` | `baker::shape` |
+| `baker.shapes/1.9` | `baker::shape::write_json(shapes, sink)` | `baker::shape` |
 
 They are separate so that a data-only program can write its tweaks and the script library
 does not depend on shapes. A tool that wants all three can wrap them in one object.
@@ -197,7 +197,7 @@ An element type that is neither Baker's nor given its values is refused by `add`
 tweak. A `ParamDescription` takes the same `.element`, and `check` holds a literal list
 argument to it, for a native's parameter too, unless an element is evaluated.
 
-## `baker.shapes/1.8`
+## `baker.shapes/1.9`
 
 `shapes` lists every shape in the set, by name. Each one has:
 
@@ -229,4 +229,5 @@ Each field has these entries:
 | `view` | whether the field is in its shape's C++ view; `false` for `(@view no)` (added in 1.6) |
 | `cxx`, `cxx_name` | the member's C++ type and name when `(@cxx T)` or `(@cxx_name N)` gives one; `""` otherwise (added in 1.6) |
 | `renamed_from` | the names the field had, `(@renamed_from ...)`, in the order declared; `[]` for none (added in 1.7) |
+| `whole` | whether the field is `(@whole)`: one value to the layers, which a layer that writes it replaces ([language.md](language.md#a-field-that-is-one-value-whole)) (added in 1.9) |
 | `file`, `line` | where the field is declared |

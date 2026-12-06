@@ -167,7 +167,7 @@ Expected<void> write_stack_image(const Config& cfg, std::span<const Symbol> laye
         detail::SessionAccess::set_aliases(record, detail::has_identity(*root) ? 1 : 0);
         // And, in a stack whose shapes mark a field (@whole), the layer's #shape forms: the
         // merge rules it declares for the layers above it (D331). Other images are unchanged.
-        if (detail::SessionAccess::whole_rules(cfg.read_session()))
+        if (detail::SessionAccess::whole_marked(cfg.read_session()))
             for (const ShapeDecl& d : cfg.read_session().shapes())
                 if (d.root == root->file()) detail::SessionAccess::add_shape(record, d);
         Str bytes;
