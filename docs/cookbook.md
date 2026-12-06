@@ -871,6 +871,51 @@ fast: a boss-tuning harness, an economy harness. Packs give harnesses a structur
 - **Prefix** a pack's names with its subject (`boss.`, `combat.`); the reference and
   tuning panels group by prefix.
 
+## Events in data: who handles and who sends
+
+Gameplay written as data is often event-driven: a turret handles `damage`, a door handles
+`power_lost`. Dispatch only ever asks "does this object handle it?", so a handler for a
+message nobody sends, or one spelled `damge`, does nothing and says nothing. Baker answers the
+static questions about these couplings without adding anything to dispatch.
+
+- **Classes declare what they handle,** with `(@handles name...)` in `{class}` or `{extend}`
+  ([language](language.md#declaring-the-messages-a-class-handles-handles)). `check` warns at
+  a handler its class does not list.
+- **C++ declares what it sends.** Baker sees what script sends, but a `handle<M>()` call in
+  C++ leaves no trace, so the game registers its senders:
+
+  ```cpp
+  struct DamageMsg { static constexpr auto name = "damage"; int points; };
+
+  ctx.add_message<DamageMsg>("Dealt by weapons and hazards.");  // C++ sends it
+  ctx.sends("tick");  // the game loop's own ctx.call(obj, "tick"), untyped
+
+  struct Mine : baker::Object<Mine> {
+      static void bind(baker::Binder<Mine>& b) {
+          b.sends<DamageMsg>();  // optional: which types send it
+          b.sends("armed");      // a name a Mine sends with Context::call
+      }
+  };
+  ```
+
+  Each typed handler (`b.on<M>(...)`) of a type the Context knows registers M too: a typed
+  handler exists to be sent to. Registration is all it is: a message sent costs the same with
+  it or without. The names stay in a shipping build, where only the doc is dropped.
+- **`check` warns at a declared message nothing sends:** no script command sends it, no C++
+  message type is named so, no type declares it sends it, and the host does not. The script
+  senders are every `{object name ...}` in the trees given to one call whose object is a
+  named object, one the trees `{new}`, a variable, `$this` or a command's result: a send to an
+  object computed at run time counts. Give one call every file, so each send can silence a
+  declaration in another. Both findings are warnings: a dead subscription is not a broken
+  program.
+- **Asking.** The reference lists the registry, each message with what handles it
+  (`messages` in [its JSON](reference-json.md)); check's report lists the script sites that
+  send each message (`sends` in [its JSON](check-json.md)); and the kit's
+  [`messages NAME`](tools.md#messages) puts both together for a person at a shell.
+- **Without the game.** A tool that checks with the game's reference rather than its code
+  declares each entry of `messages` with `ctx.sends(name)`, and each method's `message` in
+  `tools::declare_type`'s `MethodDescription`, and gets the same findings.
+
 ## A developer console over `eval`
 
 `ctx.eval(text)` parses and runs a command and returns its value, or a located error with

@@ -36,20 +36,21 @@ reads `passed` and shows the lists:
   end. Strings escape `"`, `\`, and control characters (`\n`, `\t`, `\u00XX`); other
   characters are written as they are. Numbers are integers.
 - **Versioning.** `schema` is `baker.check/MAJOR` while the minor version is 0, then
-  `baker.check/MAJOR.MINOR` (now `baker.check/1.5`). A field is only ever added with a new
+  `baker.check/MAJOR.MINOR` (now `baker.check/1.6`). A field is only ever added with a new
   minor version, which old readers can ignore; a field is removed or renamed, or its meaning
   changed, only with a new major version. 1.5 adds no field: a path to metadata is spelled
-  with its sigil, `box.width.@note`, as the data spells it.
+  with its sigil, `box.width.@note`, as the data spells it. 1.6 adds `sends`.
 
 ## The object
 
 | Field | Type | Contents |
 |---|---|---|
-| `schema` | string | `"baker.check/1.5"` |
+| `schema` | string | `"baker.check/1.6"` |
 | `passed` | boolean | `CheckReport::ok()`: no errors, no load problems, no shape or tweak errors, and, when unresolved calls fail, no unresolved demand (1.1; tweak errors 1.3) |
 | `errors` | list of problems | calls with the wrong arguments for every overload |
-| `warnings` | list of problems | the one-way rule: a harder pack calling a softer one's function (D83) |
+| `warnings` | list of problems | the one-way rule: a harder pack calling a softer one's function (D83); a handler its class's `(@handles ...)` does not list, and a message a class declares that nothing sends ([language](language.md#declaring-the-messages-a-class-handles-handles)) (1.6) |
 | `demand` | list of demands | functions and methods called but not defined, or stubs |
+| `sends` | list of sends | every message the trees send to an object, with each site (1.6) |
 | `repeats` | list of repeats | subtrees repeated across the trees of one `check` call (D94) |
 | `findings` | list of problems | informational: packs that declare one owner (D94) |
 | `load` | list of problems | what loading the data reported: a file that did not parse, an `#autorun` command that failed. Filled by the host (1.1) |
@@ -85,6 +86,15 @@ then `message`:
 | `on` | string | for a method, the class of the object it was sent to; else `""` |
 | `stub` | boolean | true: the function exists with status `stub`; false: nothing defines it |
 | `sites` | list of sites | every call, sorted by `file`, then `line` |
+
+**A send** (1.6), sorted by `name`: each command `{object name ...}` in the trees whose
+object is a named object, one the trees `{new}`, a variable, `$this` or a command's result
+(an object computed at run time counts):
+
+| Field | Type | Contents |
+|---|---|---|
+| `name` | string | the message sent |
+| `sites` | list | each command, sorted by `file`, `line`, then `by`: `file`, `line`, and `by`, the class whose handler holds it, or the function (`{func}`, `{override}`) whose body does; `""` at a file's top level |
 
 **A repeat**, in the order `find_repeats` gives (first site, then size, largest first, then
 text):

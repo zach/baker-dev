@@ -1,11 +1,11 @@
-# The vocabulary as JSON: `baker.reference/1.6`, `baker.tweaks/1.6`, `baker.shapes/1.9`
+# The vocabulary as JSON: `baker.reference/1.7`, `baker.tweaks/1.6`, `baker.shapes/1.9`
 
 Three documents describe what a program's data and script may say, for editors, agents,
 and other tools that should not scrape the Markdown reference:
 
 | Document | Written by | Library |
 |---|---|---|
-| `baker.reference/1.6` | `baker::tools::write_reference_json(ctx, sink, &session)` | `baker::tools` |
+| `baker.reference/1.7` | `baker::tools::write_reference_json(ctx, sink, &session)` | `baker::tools` |
 | `baker.tweaks/1.6` | `baker::write_json(registry, sink)` | `baker::data` |
 | `baker.shapes/1.9` | `baker::shape::write_json(shapes, sink)` | `baker::shape` |
 
@@ -29,16 +29,17 @@ They follow [`check`'s rules](check-json.md#stability):
   or changed only with a new major version.
 - **Numbers.** Ranges and steps are written as Baker prints floats (`0.5`, `10.0`).
 
-## `baker.reference/1.6`
+## `baker.reference/1.7`
 
 | Field | Contents |
 |---|---|
-| `schema` | `"baker.reference/1.6"` |
+| `schema` | `"baker.reference/1.7"` |
 | `functions` | every function with at least one overload |
 | `types` | every native type made known to the Context |
 | `script_classes` | classes only script defined (`{class Name ...}` with no native type) |
 | `globals` | documented globals: `name`, `doc` |
 | `objects` | the objects added to the Context under a name (`ctx.add(object, "clock")`, `{new Class name}`) when it is written: `name`, and `type` as `types` or `script_classes` names it (1.1) |
+| `messages` | the message registry: what C++ sends, sorted by `name`, then `type` (1.7, below) |
 | `packs` | given a session: as in `check`'s JSON (`name`, `level`, `file`, `requires`, `owners`, `for`, `stage`) |
 | `origins` | given a session: `tool`, `source`, `file` for each file a tool generated |
 | `defines` | given a session: the flags the build ran with, as `check`'s JSON lists them, so an editor can grey out the sections they rule out (1.5) |
@@ -90,13 +91,16 @@ editor, a CI job) can register each function from its overloads with
   first, as a native's is.
 - **Types and objects.** `tools::declare_type(ctx, name, bases, methods)` declares a type from
   its entry in `types`: its bases (each a type the Context already knows, so declare bases
-  first) and each method as a `MethodDescription`, a name and its overloads.
+  first) and each method as a `MethodDescription`, a name, its overloads and its `message`
+  (1.7: so `check` counts a typed handler as declared, as the game does).
   `tools::declare_object(ctx, name, type)` declares an entry of `objects`. `check` then holds
   `{tank fire 3}` to the type's methods and its bases' as it would for the game: a wrong
   argument count or literal type is an error, and a method the type does not have is in
   `demand`. Neither runs: a call on a declared object fails as a call on an undefined name
   does. A description it cannot hold (an unknown base or type, a parameter type with no
   `values`, a name already taken) is an error naming the type, method or object.
+- **Messages.** `ctx.sends(name)` for each entry of `messages` tells `check` that C++ sends
+  it, so a declared message the game sends is not reported as one nothing sends (1.7).
 - **The data's own vocabulary** comes from the load, not the reference:
   `session.macro_definitions()` lists every macro the session's reads defined, with its
   file and line, and `tools::script_functions(session.autorun())` lists every `{func}` the load's
@@ -105,11 +109,35 @@ editor, a CI job) can register each function from its overloads with
   `tools::script_functions(cfg.autorun().items())`,
   since a Config keeps its enabled file layers' commands apart from its sessions.
 
-**A type** has `name`, `bases`, `methods`, `properties` and `handlers`.
+**A type** has `name`, `bases`, `methods`, `properties`, `handlers`, `handles` and `sends`.
 - A method has `name`, `status`, `replacement`, `doc`, `message` (the typed message it
   answers, or `""`) and `overloads`.
 - A property has `name`, `type` and `doc`.
 - `handlers` names the script handlers that `{class}` or `{extend}` attached.
+- `handles` names the messages the type declares, sorted: its `(@handles ...)` and its typed
+  handlers; `null` when no `{class}` or `{extend}` of it has a `(@handles ...)`
+  ([declaring](language.md#declaring-the-messages-a-class-handles-handles)) (1.7).
+- `sends` names the messages it declares it sends from C++ (`Binder<T>::sends`, its bases'
+  included), sorted (1.7).
+
+**A script class** has `name`, `handlers` and `handles`, as a type's (`handles` 1.7).
+
+**A message** (1.7) is one entry of the message registry: a C++ message type registered with
+`Context::add_message<M>`, bound as a typed handler (`on<M>`) of a type the Context knows, or
+named by a type's `Binder<T>::sends`; or a name sent without a type (`Binder<T>::sends("name")`,
+`Context::sends("name")`), which a message type of the same name replaces. It has:
+- `name`;
+- `type`: the C++ message type, or `""`;
+- `fields`: its fields, as an overload's `params`; `[]` for a name sent without a type;
+- `doc`: `add_message`'s, or `""` (and always `""` in a shipping build);
+- `handled_by`: each type with a native method of that name (`"from": "native"`) and each
+  class with a script handler of it (`"script"`), sorted by `type`, then `from`, with
+  `declared`: true for a typed handler (its binding declares it) and for a name its class's
+  `(@handles ...)` or a base's lists.
+
+Who sends a message from script is not here: it needs the data, which the reference does not
+read. [Check's report](check-json.md) lists those sites (`sends`), and the kit's
+[`messages NAME`](tools.md#messages) shows both for one message.
 
 ## `baker.tweaks/1.6`
 

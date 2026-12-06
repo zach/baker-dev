@@ -12303,6 +12303,237 @@ the cookbook answer it. No lock was added anywhere. (D326 is a sibling's determi
   against 3–4 million on one: that is a load's first sight of a name, once per process, and
   workers loading the same stack find its names already made.
 
+## D328. A class declares the messages it handles: `(@handles ...)`, and check's first finding
+
+*From a host's requirement (note 0004 of `dev/requirements-0003-0005.md`, §2, step 1 of §5):
+event-driven gameplay written as data needs a class to say what it listens to, so that a
+handler for a message nobody sends, or a misspelled one, is found before it runs.* Step 1
+of 2: the declaration, stored and never read by dispatch, and the finding for a handler a
+declaring class does not list. Step 2 (D329) adds the senders.
+
+- **The syntax.** A `{class}` or `{extend}` form may carry `(@handles name...)`, metadata by
+  spelling (D248). `read_handlers` (`object.cpp`) now skips every `@` array: before, it read
+  `(@handles ...)` as a handler named `@handles`, and `(@note ...)` as one named `@note`.
+  `(@handles ...)` adds its names to the class's set; anything but a name in it is a
+  syntax error, and the form changes nothing. Other `@` arrays are skipped, so a class can
+  carry a `(@note ...)`.
+- **Stored on the ScriptClass, cold.** `ScriptClass::handles` (a `Vec<Symbol>` from the
+  Context's allocator) and `declares`, after `handlers`, so the fields `handler()` reads keep
+  their place. `{class}` sets them, replacing a redefined class's with its handlers (a
+  reloaded script); `{extend}` adds to them (the union, each name once). `run_autorun`'s
+  saved state keeps and restores them with the handlers (D146), so an uninstalled
+  extension's declaration goes with it. `send`, `handle`, `handle_all`, `handler_for` and
+  `handled_names` never read them; the names are not set in `handled_names`, so a declared
+  message with no handler costs dispatch nothing either.
+- **Who declares.** A class declares if any of its forms has `(@handles ...)` (the note: "a
+  class with no `(@handles ...)` behaves as today and gets neither finding"). For a bound C++ type, each typed handler (`on<M>`, a method whose
+  `message` is set) counts as declared, and so does everything a base declares or binds;
+  but typed handlers alone do not make a type declare. That keeps every existing program
+  quiet: a script method added to a type with typed handlers is not a typo until the type
+  opts in.
+- **The finding** (`check.cpp`, a warning, owner's Q5): `collect` records each handler
+  written in the trees with its class, in order, and each class's `(@handles ...)` names
+  (it skips `@` arrays as `read_handlers` does: before, `(@handles ...)` was collected as a
+  handler too). After the walk, `undeclared_handlers` warns at each handler of a declaring
+  class that neither the trees' declarations, the Context's `ScriptClass`, the type's typed
+  handlers nor its bases' list: "Turret handles 'damge', which its (@handles ...) does not
+  list", `ErrorCode::NotFound`, at the handler's line. A class declares if the trees or the
+  Context say so, so a pack's `{extend}` is checked against the declaration its base layer
+  ran. Handlers the Context already has, not in the trees, are not checked again: check
+  checks the trees it is given. Warnings never fail `ok()`; `CheckOptions` is unchanged and
+  a host that wants them to refuse does so as for any warning.
+- **Shipping.** The names are kept in shipping (they are dispatch names anyway), and the
+  finding runs in every build, as check's demand and one-way warnings do: check is a
+  development and build-step tool that a shipping game links only if it calls it, and the
+  kit's `check` command answers the same in every build. Only check's fold pass, which
+  re-merges every layer, is development-only (D291), and this one is not of that kind.
+  Measured (GCC 13, shipping, Release, `libbaker_script.a`'s text): 368,577 → 372,418 bytes,
+  +3.8 KB: `check.cpp` +2,021 (the finding and its two maps), `object.cpp` +1,942 (reading
+  and merging the declaration, and saving it for `run_autorun`). A game that never calls
+  check links none of the first half with `--gc-sections`.
+- **Costs.** Dispatch: none, by construction and by count. `tools/count_instructions.py`
+  against main (200682a), release, this machine:
+
+  | case | main | step 1 | change |
+  |---|---:|---:|---:|
+  | call | 312.0 | 312.0 | 0 |
+  | var | 452.0 | 452.0 | 0 |
+  | overload | 658.0 | 658.0 | 0 |
+  | declared | 532.0 | 532.0 | 0 |
+  | message | 135.0 | 135.0 | 0 |
+  | message_loose | 114.0 | 114.0 | 0 |
+  | handle_all | 4,772.0 | 4,772.0 | 0 |
+  | parse | 1,915,903.1 | 1,915,912.1 | +0.00% |
+  | set | 687.5 | 688.0 | +0.07% |
+  | merge | 1,227,656.4 | 1,227,745.7 | +0.01% |
+  | check (`check_layer`) | 3,934,556.5 | 3,935,835.0 | +0.03% |
+  | lookup_text | 377.0 | 385.0 | +2.1% |
+  | frame | 194.0 | 199.0 | +2.6% |
+
+  `lookup_text` and `frame` run their loops in the driver's `main()`, not in a function of
+  their own, and nothing on their paths changed: the driver's code generation, as D231
+  recorded for `lookup_text`. The driver gains a case, `script_check`: `baker::check` over 50
+  script classes, each declaring and handling two messages, an object of each and three
+  sends to it. Counted in a second run with the new driver on both sides (adding the case
+  moved the driver's code: `call` read 361 on both sides of that run, `message` 136,
+  `message_loose` 115, `handle_all` 4,772, each equal across the two sides):
+
+  | case | main | step 1 | change |
+  |---|---:|---:|---:|
+  | script_check | 1,785,846.4 | 1,852,867.8 | +3.75% |
+
+  67,000 instructions a check of 150 handler sites: the list of sites, the second map of
+  names, and the pass, about 450 instructions a handler.
+- **Tests** (`tests/script/test_messages.cpp`): `(@handles ...)` and `(@note ...)` are not
+  handlers (`{t @handles}` has no method), dispatch on a declaring class is unchanged, and
+  a bad name is a syntax error that changes nothing; the finding at its line, its code,
+  `ok()` still true, in the text and JSON reports; a class with no declaration gets none;
+  `{extend}` declaring in the trees and in the Context, a redefinition dropping the
+  declaration; a bound type's typed handlers count as declared and a plain method does
+  not; a type with typed handlers and no `(@handles ...)` gets none; a derived type takes its
+  base's declarations and typed handlers; `run_autorun` restores the declarations. The
+  determinism corpus (D326) gains a declaring class in `#autorun` with a misspelled
+  handler, so check's JSON there carries the finding, and a declaring class among its
+  forms.
+- **Docs.** `docs/language.md` ("Declaring the messages a class handles: `@handles`"), and
+  the `class` and `extend` docs (so `docs/script-reference.md`).
+
+## D329. Who sends: the message registry, `sends`, script senders, and the kit's `messages`
+
+*Step 2 of note 0004 (`dev/requirements-0003-0005.md` §2, owner's answers Q5–Q7): the
+other half of D328. Baker sees what script sends, but a C++ `handle<M>()` leaves no record,
+so C++ declares its senders; `check` finds the script senders and reports a declared
+message that nothing sends; the reference and check's JSON carry both directions; and a
+kit command answers "what listens to `damage`, and who sends it" for one message.*
+
+- **The registry** (owner's Q6). `Context::add_message<M>(doc)` (object.hpp, out of line
+  in `add_message_record`) records M's name, its C++ type name (`type_name_of`, no RTTI),
+  its fields as a method's parameters (`ParamTable` of M's field types: static, nothing
+  allocated for them) and a doc, dropped in shipping as other docs are (D268); registering
+  M again replaces the doc. `Context::sends("name")` records a name the host sends untyped
+  (its loop's `call(obj, "tick")`). Both live in `Context::Impl` (`messages`,
+  `host_sends`, from the Context's allocator). `on<M>` fills the registry without a call:
+  `Impl::message_list()` reads every known type's typed handlers (methods whose `message`
+  is set, their overload's params being M's fields) beside the explicit entries, so a type
+  bound before or after the call is counted, and nothing is copied per Context. Entries
+  are keyed by name and C++ type; an untyped name that a message type also carries is that
+  type's entry. Sorted by name, then type.
+- **`Binder<T>::sends<M>()` and `sends("name")`** (optional) record on the type's record
+  (`TypeRecord::sends`, a cold `Vec<SentMessage>`: name, type, fields), inherited by derived
+  types as methods are, and join the registry of every Context that knows the type.
+- **Dispatch never reads any of it.** `send`, `handle`, `handle_all`, `handler_for` and
+  `handled_names` are unchanged; the registry is read by check, the reference and the kit.
+  `TypeRecord` gains one `Vec` after `properties`, past every field dispatch reads.
+- **Script senders, statically** (`check.cpp`). Every command whose head is an object and
+  whose second element is a symbol sends that name: a named object, a declared object, one
+  the trees `{new}`, and, where `call` used to skip "an object computed at run time", a
+  `$var`, `$this`, a command or an Object node (evaluation fails such a head unless it gives
+  an object, so its second element is a message name). The walk carries `by`: the class of
+  the `{class}`/`{extend}` whose handler holds the command, or the `{func}`/`{override}`
+  whose body does, else empty. Sites accumulate across calls into one report, as demand
+  does: `CheckReport::sends` (a `Send` per name, in first-appearance order, each `SendSite`
+  a file, line and `by`). `get`, `set`, `type` and `name` are sends like any other: they
+  are what the data says.
+- **The second finding** (a warning, owner's Q5): for each name a class in the trees lists
+  in a `(@handles ...)`, once per class and name at its first form, when no command in this
+  call's trees or the report's earlier sends sends it and the registry has no entry of that
+  name: "Turret declares it handles 'overheat', which nothing sends: no script sends it, no
+  C++ message type is named so, and no type declares it sends it", `ErrorCode::NotFound`.
+  Typed handlers count as declared (D328) and are registered, so they are never reported.
+  Like the first, it is for classes that declare.
+- **Reference JSON 1.7** (`docs/reference-json.md`). Each type gains `handles` (its
+  `(@handles ...)` names and typed handlers, sorted; `null` when it has no `(@handles ...)`;
+  typed handlers alone do not make a class declare) and `sends` (`Binder::sends`); each
+  script class `handles`; a top-level `messages`, the registry: `name`, `type` (`""`
+  untyped), `fields` (as an overload's `params`, through a `json_params` factored out of
+  `json_overloads`), `doc`, and `handled_by`, each type with a native method of that name
+  and each class with a script handler of it, `{type, from: "native" | "script", declared}`,
+  sorted by type then from. `declared` is true for a typed handler and for a name the
+  class's or a base's `(@handles ...)` lists (`Impl::lists`, shared by check and the
+  reference). The Markdown reference gains a `handles:` and a `sends:` line per class and a
+  Messages section, only when there is something to list, so `docs/script-reference.md` is
+  unchanged.
+- **Check JSON 1.6** (`docs/check-json.md`): `sends` after `demand`, by name, each site
+  `{file, line, by}` sorted by file, line, by. The text report does not list sends: every
+  message the data sends would drown the problems it is for.
+- **Checking without the game.** A tool declares each `messages` entry with `ctx.sends(name)`
+  and each method's `message` through `MethodDescription::message` (new, defaulted empty,
+  its text interned so the declared type outlives the caller's strings): the test declares
+  a game's types, objects and messages from its parsed reference and gets the game's
+  findings, both kinds. A `tools::declare_message` with fields was not added: the findings
+  need only the name.
+- **The kit's `messages NAME [--baker-json]`** (owner's Q7). It loads the stack as `check`
+  does, runs `check` over the data, the project's scenarios and objectives and
+  `extra_trees` for the script sites, and writes what handles the message (`handled_by`, as
+  the reference's) and what sends it: each registered C++ message type (`registry`), each
+  type's `Binder::sends` (`type`), the host's `sends` (`host`), then each script site
+  (`script`, with `by`). Text, or one `baker.message/1` object (`docs/tools.md`). Exit 0
+  whatever it finds, 2 without exactly one NAME. The writers are `tools::message_report`
+  and `tools::write_message_json`, so an editor can ask the same without the kit.
+  Documented in `commands.hpp`'s block, the help text and `docs/tools.md`.
+- **Shipping.** The registry, `Context::sends` and `Binder::sends` compile and keep their
+  names in shipping (they are dispatch names anyway); `add_message`'s doc is dropped, as
+  `doc()` is (D268), which the tests check. The finding and `CheckReport::sends` exist in
+  every build, as D328's finding does: check is a tool a shipping game links only if it
+  calls it. The reference additions and `messages` run in shipping as `reference` and
+  `check` do; `messages` writes nothing. Measured (GCC 13, shipping, Release, `.text`,
+  against D328's commit): `libbaker_script.a` 372,418 → 385,005 (+12.6 KB: send sites and
+  their map, the finding, `message_list`, `lists`, `add_message_record`),
+  `libbaker_tools.a` 401,362 → 441,535 (+40.2 KB: the reference's handles, sends and
+  messages, check's `sends`, the two message writers), `libbaker_host.a` 254,106 → 257,648
+  (+3.5 KB, the command). A game that calls none of check, the reference or the kit links
+  none of it with `--gc-sections`.
+- **Costs.** `tools/count_instructions.py` against D328's commit (`req-0004-handles`),
+  release, this machine, instructions per operation:
+
+  | case | D328 | D329 | change |
+  |---|---:|---:|---:|
+  | message | 136 | 136 | 0 |
+  | message_loose | 115 | 115 | 0 |
+  | handle_all | 4,772 | 4,772 | 0 |
+  | var | 511 | 511 | 0 |
+  | overload | 678 | 678 | 0 |
+  | declared | 531 | 531 | 0 |
+  | lookup | 209 | 209 | 0 |
+  | lookup_text | 377 | 377 | 0 |
+  | set | 689 | 689 | 0 |
+  | frame | 200 | 200 | 0 |
+  | call | 361 | 331 | −8.3% |
+  | parse | 1,915,829.7 | 1,915,902.1 | +0.004% |
+  | merge | 1,227,693.2 | 1,227,761.9 | +0.006% |
+  | merge_pinned | 1,367,361.8 | 1,367,494.8 | +0.010% |
+  | merge_append | 1,664,874.6 | 1,665,391.9 | +0.031% |
+  | check | 3,934,891.5 | 3,936,106.6 | +0.031% |
+  | check_pinned | 4,537,059.2 | 4,537,273.3 | +0.005% |
+  | script_check | 1,854,229.9 | 1,910,418.9 | +3.03% |
+
+  The message and handle cases are unchanged. `call` moved, so it was counted by function
+  (cachegrind, 20,000 calls): `Context::Impl::call` is 2,460,000 on both sides; the
+  difference is all in the native's thunk (`describe_native<...>::_FUN`), which the driver
+  instantiates in its own translation unit from the headers, and which in the new build
+  inlines part of `Args::read_into<long>` differently (thunk 1,200,000 → 1,540,000,
+  `read_into` 1,880,000 → 940,000). The headers' new templates changed GCC's inlining in
+  the driver's TU; the library's call path is the same code. `script_check` (D328's case,
+  50 declaring classes) grows about 56,000 instructions a check: the send sites, the map of
+  names, and the registry read once for the finding.
+- **Tests.** `tests/script/test_messages.cpp`: the second finding at its `(@handles ...)`,
+  once per class and name, none for an undeclared class; each sender alone silences it (a
+  send to a named object, to one the trees `{new}`, to a variable, to `$this`, to a
+  computed object; `add_message`, a typed handler of a known type, a type's `sends`,
+  `ctx.sends`), and a function call does not; check's `sends` with `by`, accumulated over
+  two calls, and its JSON parsed back; the registry through the reference JSON parsed back
+  (entries and order, fields, the doc replaced and dropped in shipping, `handled_by` with
+  `declared` both ways, `handles` null and listed, inherited `sends`) and the Markdown
+  sections; the round trip from the reference. `tests/support/json.hpp` is a small JSON
+  reader for tests. `tests/host/test_commands.py`: `messages` as text and JSON (handlers,
+  senders of every kind, a name nothing handles, a missing NAME) in development and
+  shipping. `check_expected.json` gains a send to a variable's object; the determinism
+  corpus registers a message, a type's sends and a host send. The schema bumps reach
+  `examples/CMakeLists.txt` and the stacks' command test.
+- **Docs.** `docs/language.md` (the second finding), `docs/cookbook.md` ("Events in data: who
+  handles and who sends"), `docs/tools.md` (`messages`), `docs/reference-json.md` (1.7),
+  `docs/check-json.md` (1.6).
+
 ## D330. `(@whole)` in shapes, and the merge rules a session reads from them
 
 *Step 7 of `dev/requirements-0003-0005.md` (note 0005, §3; the owner's Q8 and Q9): a field

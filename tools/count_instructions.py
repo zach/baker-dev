@@ -29,7 +29,7 @@ CASES = {"parse": 200, "lookup": 20000, "lookup_text": 20000, "set": 20000, "mer
          "merge_pinned": 20, "merge_append": 20,
          "merge_stack": 20, "merge_ruled": 20, "merge_whole": 20, "merge_rules_off": 20, "check": 20, "check_pinned": 20, "call": 20000,
          "var": 20000, "overload": 20000, "declared": 20000, "message": 20000, "message_loose": 20000, "handle_all": 2000,
-         "frame": 2000}
+         "script_check": 20, "frame": 2000}
 REFS = re.compile(r"I\s+refs:\s+([\d,]+)")
 
 

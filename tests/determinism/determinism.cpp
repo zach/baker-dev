@@ -95,6 +95,7 @@ constexpr std::string_view kBase = R"(
 [LOOT (loot coin gem 'cut ruby')]
 #define HARD
 #autorun {func helper ($a) {* $a 2.5}}
+#autorun {class Turret (@handles damage repair overheat) (damage ($p) {-= [hp] $p}) (repiar ($a) 0)}
 (enemy
    (grunt (hp {* 30 $difficulty}) (color RED) LOOT (speed 2.5))
    (brute (damage {if {> $difficulty 2} 12 9}) (color RED) (speed 0.1))
@@ -154,7 +155,7 @@ constexpr std::string_view kForms[] = {
     "{helper 4}",
     "{set $total 0}",
     "{do (($i 0)) {set $total {+ $total 0.1}} {set $total {+ $total 0.1}} $total}",
-    "{class Ball (bounce ($h) {+ $h [lift]}) (describe () \"ball\")}",
+    "{class Ball (@handles bounce describe) (bounce ($h) {+ $h [lift]}) (describe () \"ball\")}",
     "{new Ball b1 (lift 0.25)}",
     "{b1 bounce 3}",
     "{b1 describe}",
@@ -216,6 +217,8 @@ struct Unit : baker::Object<Unit> {
         b.on<MoveMsg>(&Unit::on_move);
         b.property("hp", &Unit::hp);
         b.property("x", &Unit::x);
+        b.sends<MoveMsg>();
+        b.sends("taunt");
     }
 };
 
@@ -249,6 +252,8 @@ std::string run(const baker::Allocator& alloc) {
     const baker::Context::Scope scope(ctx);
     ctx.global("difficulty", baker::Node(int64_t{3}));
     ctx.add_type<Unit>();
+    ctx.add_message<HitMsg>("Damage dealt.");
+    ctx.sends("repair");
     Unit u1;
     if (!ctx.add(u1, "u1")) return "cannot add u1";
     if (!ctx.func("half", [](float v) { return v * 0.5f; })) return "cannot bind half";
