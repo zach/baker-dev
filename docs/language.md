@@ -52,6 +52,7 @@ are in the [cookbook](cookbook.md).
   - [Functions](#functions)
   - [Objects and classes](#objects-and-classes)
   - [Tasks](#tasks)
+  - [Steps](#steps)
   - [Checking before running](#checking-before-running)
 - [Errors](#errors)
   - [Fatal errors](#fatal-errors)

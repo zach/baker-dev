@@ -51,6 +51,9 @@ its own D-entries.
 
 ## Gap status
 
+**Status, 2026-12-06: five hosts' requirements are built (D326–D336); items 62–72 below
+their table are what they leave open.**
+
 **Status, 2026-11-10: the 2026-11 review's 32 findings are closed or decided (D306–D325);
 items 51–61 below its table are what remains open from it.**
 
@@ -185,6 +188,62 @@ Left open from it, each recorded in its D-entry:
 61. **A native `float` result's conversion, 25–45 ns (hot).** Kept by the owner (D323).
 
 The review's "note" items (`dev/td-review-2026-11.md`, Notes) were recorded, not fixed.
+
+## Hosts' requirements, 2026-12 (D326–D336)
+
+Five requirements hosts brought, built from their notes (`dev/requirements-0003-0005.md` for
+the last three): evaluation as a function of its inputs, many Configs on many threads, events
+declared in data, budgets for script a host did not write, and whole fields. Each step held
+its hot path to this skill; the D-entries hold the instruction counts.
+
+| Requirement | D-entry | What it closed |
+|---|---|---|
+| Same inputs, same results | D326 | **closed**: an audit of every address-, clock-, thread- and allocator-dependent path; the one break, a NaN's sign in printed text, fixed (`nan` everywhere); a corpus compared byte for byte across two allocators, two threads and two processes |
+| Many Configs, one owner each | D327 | **closed**: no lock added; a tweak registry is one live Config's (a second binds none, `tweaks_refused()`); the Windows consoles' Winsock count; `reference --json` writes the Config's registry; a ThreadSanitizer test of eight owners |
+| Classes declare what they handle | D328 | **closed**: `(@handles ...)` stored cold, never read by dispatch (0 instructions on every message case); check's first warning |
+| Who sends | D329 | **closed**: the message registry, `Binder::sends`, `ctx.sends`, script senders in check, the second warning, reference 1.7, check JSON 1.6, the kit's `messages`; dispatch unchanged |
+| A whole field: declared, merged | D330, D331 | **closed**: `(@whole)`, rules per declaring layer in the session; a stack without a rule pays one test a merge, not a key; every merge site through one helper |
+| A budget for one evaluation | D332 | **closed**: `EvalLimits::steps`, nested on one counter (the call path unchanged), the error names the budget, reply 1.3 |
+| Declared native costs | D333 | **closed**: `FuncRef::cost`, `Args::spend`, the check after the lookup (+1 instruction a call, the cost's load from the line already read) |
+| A bound before running | D334 | **closed**: `cost_bound` and `CheckOptions::costs`, equal to what a run spends on straight-line code; tool code, not linked unless called |
+| All or nothing | D335 | **closed**: `EvalLimits::atomic`, one warm journal, `Args::on_rollback`; off, one flag test on each path that changes state, none on a call |
+| Whole fields in the tools | D336 | **closed**: rules from enabled layers only, through nested types; rows, folds, edits, the shape walk, `format`, mint, shapes JSON 1.9 |
+
+Left open from them, each recorded in its D-entry:
+
+62. **A recursive shape is whole one level deep (data).** A shape that holds itself,
+   `(condition (inner condition))`, is followed once: a deeper copy is whole only inside a
+   value replaced above it, never as a key of its own (D336).
+63. **A rule's walker seals whole fields by their shape's own place (tool).** `RuleWalker`
+   does not follow nested types, so a `(@rule ...)` can still read inside a whole field
+   reached only as another field's type (D336).
+64. **`config.set`, write-back and `diff` use the top of the stack's rules (tool).** Rows
+   and checks use the rules below the layer in question; these three, and `explain`, read
+   the top's, which differ only when an upper layer declares a rule (D336).
+65. **A whole field in a view must be `(@view no)` (load).** No member holds one value of
+   any shape yet; a `Node` member can come when a host asks (D330).
+66. **A rule costs about 20 instructions a matched key (load, development).** With any
+   `(@whole)` in the stack the merge runs its ruled instantiation: +2.65% on a stack
+   merge; a replaced field costs about what merging its values did (D331).
+67. **`MethodRef` has no cost and no `evaluates_once` (hot, tool).** A message charges one
+   step, so `send`'s path reads no cost field; a native method charges its data with
+   `Args::spend`, and one with a raw parameter reads unbounded to `cost_bound` (D333,
+   D334). Left until a host asks.
+68. **A typed native property is not undone by atomic evaluation (correctness).** It runs
+   the host's setter and is the host's state; loose parameters are undone (D335).
+69. **`config.set` reads its undo on every call (tool).** It reads the path's scratch values
+   with `explain` whether or not the evaluation is atomic: at a person's pace, and no API
+   says whether one is (D335).
+70. **The step check costs about 5 instructions a call with no budget set (hot).** The
+   default budget is a number never reached, not a state; the check after the lookup adds
+   the cost's load. Zero only with `BAKER_STEP_BUDGET` off, the compile switch (D257, D333).
+71. **A Context's thread-local fallback can dangle (correctness).** The first Context made
+   on a thread is its fallback for a typed lookup of a command value; destroyed on another
+   thread, it leaves that pointer dangling. Only a change of the fallback could cure it;
+   the cookbook states the rule (D327).
+72. **New names serialize on the symbol table's lock (load).** Four threads interning only
+   new names get about 2 million a second between them against 3–4 million on one; finding
+   a name takes no lock (D327).
 
 ## Already aligned (keep it that way)
 

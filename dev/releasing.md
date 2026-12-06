@@ -34,9 +34,12 @@ cannot publish fails where it is written.
 1. **Prepare** (a normal PR, reviewed and merged):
    `python3 tools/release/publish.py bump 0.2.0` sets the version in `CMakeLists.txt`,
    `include/baker/version.hpp`, `src/data/version.cpp` and the README's `FetchContent` tag,
-   and adds a `## 0.2.0` entry to `CHANGELOG.md`. Write the entry for users of the library:
-   what changed, what breaks, what to do about it; no decision numbers. A release refuses an
-   entry that still says TODO.
+   and turns `CHANGELOG.md`'s `## Unreleased` section, kept as changes merge, into the
+   `## 0.2.0 - DATE` entry; without one it adds a `## 0.2.0` entry saying TODO. Write the
+   entry for users of the library: what changed, what breaks, what to do about it; no
+   decision numbers. A release refuses an entry that still says TODO. `check` and `prepare`
+   read only the declared version's entry, so an `## Unreleased` section above it is fine
+   between releases.
 2. **Rehearse** (optional): Actions > Release > Run workflow on `main` with the version and
    *publish* unchecked. It builds the public tree, checks it, and builds and tests it alone
    with GCC, Clang with ASan and UBSan, shipping, and MSVC, then stops. The tree is

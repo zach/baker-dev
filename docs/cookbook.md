@@ -20,6 +20,7 @@ the examples handle each one.
 - [Linking a shipped game](#linking-a-shipped-game)
 - [Memory budgets](#memory-budgets)
 - [Harness packs](#harness-packs)
+- [Events in data: who handles and who sends](#events-in-data-who-handles-and-who-sends)
 - [A developer console over `eval`](#a-developer-console-over-eval)
 - [Threads](#threads)
 - [Agreeing on the data: lockstep, replays, saves](#agreeing-on-the-data-lockstep-replays-saves)
@@ -781,10 +782,10 @@ budgets on the Context bound it, on one thread or many.
   that point, so a runaway task ends with the error and the tasks after it wait for the
   next tick rather than fail with it (D266).
 - **A budget for one evaluation.** `ctx.eval(node, {.steps = 500})`, `ctx.run(nodes, {...})`
-  and `eval_request(ctx, line, sink, {...})` run one mod's command, one handler or one
-  console request on at most that many steps. It nests inside the Context's budget: the
-  evaluation runs on whichever is smaller, and what it spends comes off both, so a per-frame
-  budget still bounds every mod together. When its own budget runs out the call fails and
+  and `eval_request(ctx, line, sink, {...})` take an `EvalLimits` and run one mod's command,
+  one handler or one console request on at most that many steps. It nests inside the
+  Context's budget: the evaluation runs on whichever is smaller, and what it spends comes off
+  both, so a per-frame budget still bounds every mod together. When its own budget runs out the call fails and
   the hook is not asked, since a per-call limit is meant to be hard; the Context keeps what
   it had beyond it, so the next mod's command runs. `eval_request`'s reply says what the
   request spent (`"steps"`).

@@ -1,5 +1,9 @@
 # Requirement notes 0003 to 0005: a step budget for one evaluation, declared handlers, whole fields
 
+**Status, 2026-12-06: built.** 0004 in D328–D329, 0003 in D332–D335, 0005 in D330, D331
+and D336; step 10 wrote `CHANGELOG.md`'s Unreleased entry, reviewed the user docs and added
+`baker-gaps.md` items 62–72, what the steps left open.
+
 *Design note for three requirement notes a host brought, written from the notes alone.
 0003: a budget of operations for one evaluation, and a bound on a function's cost before it
 runs. 0004: classes declare the messages they handle. 0005: a field whose nested lists are

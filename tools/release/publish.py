@@ -5,7 +5,8 @@ The release process is dev/releasing.md. In short:
 
   publish.py bump 0.2.0
       Sets the version in CMakeLists.txt, include/baker/version.hpp and
-      src/data/version.cpp, and adds an entry to CHANGELOG.md to fill in. This is the
+      src/data/version.cpp, and turns CHANGELOG.md's `## Unreleased` section into the
+      version's entry (or, without one, adds an entry to fill in). This is the
       release-preparation PR.
 
   publish.py prepare --version 0.2.0 --out build/public --notes build/notes.md
@@ -352,19 +353,31 @@ def cmd_bump(a):
         p.write_text(text, encoding="utf-8")
     log = ROOT / "CHANGELOG.md"
     text = log.read_text(encoding="utf-8")
-    if not re.search(rf"^## {re.escape(a.version)}\b", text, re.M):
-        today = datetime.date.today().isoformat()
-        entry = f"## {a.version} - {today}\n\n- TODO: what changed, for users of the library.\n\n"
-        first = re.search(r"^## ", text, re.M)
-        at = first.start() if first else len(text)
-        log.write_text(text[:at] + entry + text[at:], encoding="utf-8")
-    print(f"set the version to {a.version}; fill in CHANGELOG.md's entry")
+    log.write_text(changelog_for(text, a.version, datetime.date.today().isoformat()),
+                   encoding="utf-8")
+    print(f"set the version to {a.version}; check CHANGELOG.md's entry")
+
+
+def changelog_for(text, version, today):
+    """CHANGELOG.md's text with an entry for `version`: the `## Unreleased` section, written
+    as changes were made, becomes it; without one, a TODO entry goes above the newest. An
+    entry the version already has is left as it is."""
+    if re.search(rf"^## {re.escape(version)}\b", text, re.M):
+        return text
+    heading = f"## {version} - {today}"
+    text, n = re.subn(r"^## Unreleased[ \t]*$", heading, text, count=1, flags=re.M)
+    if n:
+        return text
+    entry = f"{heading}\n\n- TODO: what changed, for users of the library.\n\n"
+    first = re.search(r"^## ", text, re.M)
+    at = first.start() if first else len(text)
+    return text[:at] + entry + text[at:]
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
-    b = sub.add_parser("bump", help="set the version and add a changelog entry")
+    b = sub.add_parser("bump", help="set the version and date the changelog entry")
     b.add_argument("version")
     b.set_defaults(func=cmd_bump)
     r = sub.add_parser("prepare", help="build and check the public tree")

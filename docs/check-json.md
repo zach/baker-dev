@@ -59,7 +59,6 @@ reads `passed` and shows the lists:
 | `shape_warnings` | list of problems | fields no shape declares, and a view the game compiled against another layout of its shape (`--baker-strict-views` moves those to `shape_errors`); never a failure. Filled by the host (1.1) |
 | `tweak_errors` | list of problems | the data against the tweaks the Config binds: a value that does not convert to its tweak's type, a number outside its tweak's range, a symbol outside its `one_of`. Filled by `check` of a Config (1.3) |
 | `tweak_warnings` | list of problems | a tweak whose path the data lacks, so it keeps its default; a key beside a group's tweaks that no tweak reads, as a misspelled key looks. Never a failure (1.3) |
-
 | `packs` | list of packs | the session's packs and their harness metadata; empty without a session |
 | `defines` | list of defines | the flags that stood for the read, in the order made: `name`, `origin` (`"host"`, `"project"` or `"file"`), and for a file's `#define` its `file` and `line`; empty without a session (1.4) |
 
