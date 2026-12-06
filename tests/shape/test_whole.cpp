@@ -333,7 +333,10 @@ TEST_CASE("the session's rules agree with shape::Set for every shape in the test
     namespace fs = std::filesystem;
     size_t read = 0, ruled = 0;
     for (const char* dir : {"tests", "stacks", "examples"}) {
+        // The game stacks are in the development tree only: a released tree has the rest.
         const fs::path root = fs::path(BAKER_SOURCE_DIR) / dir;
+        std::error_code ec;
+        if (!fs::is_directory(root, ec)) continue;
         for (const auto& e : fs::recursive_directory_iterator(root)) {
             if (!e.is_regular_file() || e.path().extension() != ".dta") continue;
             std::ifstream in(e.path());

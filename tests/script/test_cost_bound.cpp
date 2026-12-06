@@ -257,7 +257,10 @@ TEST_CASE("the stacks' metric tests: the bound is what they spend") {
     Context ctx;
     ok(ctx.eval("{set $value 10}"));
     size_t seen = 0;
+    // The game stacks are in the development tree only: a released tree has none to bound.
     const std::filesystem::path stacks = std::filesystem::path(BAKER_SOURCE_DIR) / "stacks";
+    std::error_code ec;
+    if (!std::filesystem::is_directory(stacks, ec)) return;
     for (const auto& entry : std::filesystem::recursive_directory_iterator(stacks)) {
         if (entry.path().extension() != ".dta" ||
             entry.path().parent_path().filename() != "metrics")
