@@ -115,7 +115,7 @@ def reference(s):
     names = [f["name"] for f in r["reference"]["functions"]]
     expect(code == 0 and r["reference"]["schema"] == "baker.reference/1.8" and "spawn" in names,
            "reference --baker-json: the game's functions")
-    expect(r["shapes"]["schema"] == "baker.shapes/1.8" and r["tweaks"]["schema"] == "baker.tweaks/1.6",
+    expect(r["shapes"]["schema"] == "baker.shapes/1.9" and r["tweaks"]["schema"] == "baker.tweaks/1.6",
            "reference --baker-json: tweaks and shapes")
     code, out, _ = s.run("reference")
     expect(code == 0 and "spawn" in out, "reference: Markdown")
@@ -491,6 +491,24 @@ def command_line(s):
     expect(code == 2 and "--baker-seed" in err, "a bad flag: exit 2")
 
 
+def whole_fields(s):
+    """format with a (@whole) field: its children are its value, so no ID is minted inside one."""
+    default = s.dir / "data" / "default.dta"
+    text = default.read_text()
+    default.write_text(text + "#shape (gate (@at gates) (@keyed) (when any (@whole)))\n"
+                       "(gates (g1 (when (all (lit 1) (dry 2)))))\n")
+    code, out, err = s.run("format", "--baker-mint-ids", "gates", agent="")
+    after = default.read_text()
+    expect(code == 0 and after.count("(@id ") == 1 and "(g1 (@id " in after,
+           f"the record gets an ID, nothing inside its whole field: {err} {after}")
+    code, _, err = s.run("format", "--baker-mint-ids", "gates.g1.when", agent="")
+    expect(code == 2 and "'gates.g1.when' is inside 'when', which is one value ((@whole))" in err,
+           f"a table inside a whole field: {err}")
+    code, _, err = s.run("format", "--baker-mint-ids", "gates.g1.when.all", agent="")
+    expect(code == 2 and "is inside 'when'" in err, f"a table deeper inside a whole field: {err}")
+    default.write_text(text)
+
+
 def main():
     if len(sys.argv) not in (3, 4):
         print(__doc__)
@@ -498,7 +516,7 @@ def main():
     global SHIPPING
     SHIPPING = sys.argv[3:] == ["shipping"]
     writes = shipping if SHIPPING else diff_and_promote
-    for case in (check, views, aliases, renames, mint_ids, rename, assets, tables, bake, reference, messages, eval_json, writes, host_io, scenarios, command_line,
+    for case in (check, views, aliases, renames, mint_ids, whole_fields, rename, assets, tables, bake, reference, messages, eval_json, writes, host_io, scenarios, command_line,
                  format_files):
         case(Stack(sys.argv[1], sys.argv[2]))
     print(f"{len(FAILURES)} failures" if FAILURES else "all passed")

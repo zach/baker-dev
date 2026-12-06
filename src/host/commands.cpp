@@ -1095,6 +1095,45 @@ const Array* at_path(const Array* root, std::string_view path) {
     return t;
 }
 
+#if BAKER_HOST_SHAPE
+// The field of `path` (dotted, from the root) that is whole, if the path reaches one: a field
+// a shape governing the array above it marks (@whole), whose children are its value, not
+// records (D336). The shapes govern as the check finds them: by tag, by (@at ...), keyed, and
+// as another field's type or a list of it.
+std::optional<Symbol> whole_on(const shape::Set& set, std::string_view path) {
+    Vec<Symbol> chain;
+    Vec<const shape::Shape*> governing, elements, next, next_elements;
+    const auto matches = [&](const List<Symbol>& at) {
+        if (at.size() + 1 != chain.size()) return false;
+        for (size_t i = 0; i < at.size(); ++i)
+            if (at[i] != Symbol("*") && at[i] != chain[i]) return false;
+        return true;
+    };
+    for (size_t at = 0; at <= path.size();) {
+        const size_t dot = std::min(path.find('.', at), path.size());
+        const Symbol tag(path.substr(at, dot - at));
+        at = dot + 1;
+        next.clear();
+        next_elements.clear();
+        for (const shape::Shape* s : governing)
+            if (const shape::Field* f = s->field(tag)) {
+                if (f->whole) return tag;
+                const shape::Shape* typed = f->shape.empty() ? nullptr : set.find(f->shape);
+                if (typed && f->type == shape::Type::Shape) next.push_back(typed);
+                if (typed && f->type == shape::Type::List) next_elements.push_back(typed);
+            }
+        chain.push_back(tag);
+        for (const shape::Shape& s : set.shapes())
+            if (s.keyed ? matches(s.at) : s.name == tag && (s.at.empty() || matches(s.at)))
+                next.push_back(&s);
+        next.insert(next.end(), elements.begin(), elements.end());
+        std::swap(governing, next);
+        std::swap(elements, next_elements);
+    }
+    return std::nullopt;
+}
+#endif
+
 // A fresh ID from the system's random source: the library mints none (D284).
 Str mint_id() {
     std::random_device rd;
@@ -1334,6 +1373,18 @@ int format(const CommandLine& line, const CommandHooks& hooks) {
     if (loaded) {
 #if BAKER_HOST_SHAPE
         want_renames(l.live.config(), wants);
+#endif
+#if BAKER_HOST_SHAPE
+        if (!line.mint.empty()) {
+            shape::Set set;
+            shape::Report report;
+            add_shapes(l.live.config(), set, report);
+            if (const auto whole = whole_on(set, line.mint)) {
+                err("format: '" + Str(line.mint) + "' is inside '" + Str(whole->str()) +
+                    "', which is one value ((@whole)): its children are not records\n");
+                return kCommandError;
+            }
+        }
 #endif
         if (!line.mint.empty() && !want_ids(l.live.config(), line.mint, wants)) {
             err("format: no layer of the stack has a table '" + Str(line.mint) + "'\n");

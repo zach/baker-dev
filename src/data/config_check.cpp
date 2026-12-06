@@ -266,9 +266,14 @@ struct Basis {
     const detail::WholeRules* whole = nullptr;  // the merge rules in force below the candidate
 };
 
-// The layer's folds of a list of same-tagged records below it (D291), defined below.
+// The layer's folds of a list of same-tagged records below it (D291), defined below; none
+// at or inside a field `rules` name whole (D336). `Ruled` is `rules != nullptr`: a stack with
+// no rules runs the walk it ran before them.
+template <bool Ruled>
 void folds(Finder& finder, const Array& below, const Array& layer, size_t first, Vec<Symbol>& tags,
-           Vec<Error>& out);
+           const detail::WholeRules* rules, Vec<Error>& out);
+void folds_of(Finder& finder, const Array& below, const Array& layer, Vec<Symbol>& tags,
+              const detail::WholeRules* rules, Vec<Error>& out);
 
 // The candidate `tree` (with a file layer's #autorun `commands`, read with `session`) on top
 // of the basis: its effect, the policy's refusals, and the validators' warnings,
@@ -342,7 +347,7 @@ LayerReport run_check(const Basis& b, std::string_view name, const Ref<Array>& c
     // A list of same-tagged records the layer folds (D291): for the tools, not a shipped game.
     if constexpr (!kShipping) {
         Vec<Symbol> tags(alloc);
-        folds(finder, stack, tree, 0, tags, warnings);
+        folds_of(finder, stack, tree, tags, b.whole, warnings);
     }
     if (b.scratch.aliases) finder.merged = &stack;
     // supplier() and source_in(), through the finder: the enabled layer, from the top, whose
@@ -366,7 +371,7 @@ LayerReport run_check(const Basis& b, std::string_view name, const Ref<Array>& c
         return std::nullopt;
     };
     Vec<Node> below;
-    const Vec<Leaf> leaves = leaves_of(tree);
+    const Vec<Leaf> leaves = leaves_of(tree, b.whole);
     size_t chars = 0;
     for (const Leaf& leaf : leaves) chars += leaf.path.size();
     ReportTexts text(leaves.size(), chars);  // the entries' paths, interned never (D321)
@@ -374,8 +379,12 @@ LayerReport run_check(const Basis& b, std::string_view name, const Ref<Array>& c
         const Path path(leaf.path);
         const bool removal = detail::is_removal(*leaf.holder);
         const bool verb = detail::composes(*leaf.holder);
-        const bool exists =
-            verb ? finder.list(stack, path, below) : finder.values(stack, path, below);
+        // A whole field's value below is its children, tagged or not (D336).
+        const Array* whole = leaf.whole ? row_at(stack, path) : nullptr;
+        if (whole) whole_nodes(*whole, below);
+        const bool exists = leaf.whole ? whole != nullptr
+                            : verb     ? finder.list(stack, path, below)
+                                       : finder.values(stack, path, below);
         LayerEffectEntry e{};
         e.path = text(leaf.path);
         e.values = RowValues({leaf.values.data(), leaf.values.size()});
@@ -384,7 +393,7 @@ LayerReport run_check(const Basis& b, std::string_view name, const Ref<Array>& c
         e.source = Source{layer, leaf.holder->file(), leaf.holder->line()};
         if (exists) {
             e.below = RowValues({below.data(), below.size()});
-            e.below_source = below_source(path, verb);
+            e.below_source = below_source(path, verb || leaf.whole);
         }
         if (leaf.holder->has_marker()) {  // a verb or a pin
             e.stale = stale(*leaf.holder, exists ? &below : nullptr);
@@ -694,8 +703,7 @@ LayerChecker Config::checker(const Allocator& allocator) const {
             st.names.emplace_back(l.name);
         }
     st.session = impl_->as_read;
-    st.whole =
-        detail::SessionAccess::shared_whole_rules(impl_->session_for_rules(impl_->layers.size()));
+    st.whole = impl_->shared_rules_below(impl_->layers.size());
     st.session.allocator = &st.alloc;  // a candidate's tree is the checker's
     for (const Impl::Check& v : impl_->validators) {
         if (v.options.any_thread)
@@ -717,8 +725,9 @@ bool merges_by_tag(const Node& n) {
 }
 
 // `tags`: the keys down to `layer`, made a path only for a warning.
+template <bool Ruled>
 void folds(Finder& finder, const Array& below, const Array& layer, size_t first, Vec<Symbol>& tags,
-           Vec<Error>& out) {
+           const detail::WholeRules* rules, Vec<Error>& out) {
     // Neither array repeating a tag, the usual case, each key needs only its record below.
     // Asked at the first key: a leaf, (price 30), has none and costs nothing.
     int8_t layer_repeats = -1, below_repeats = -1;
@@ -726,6 +735,11 @@ void folds(Finder& finder, const Array& below, const Array& layer, size_t first,
         if (!merges_by_tag(layer[i])) continue;
         const Array& row = *layer[i].try_array();
         const Symbol tag = row.tag();
+        // A whole field is replaced, and the rows it holds are its value, not records.
+        if constexpr (Ruled)
+            if (rules->mentions(tag) && detail::verb_of(row) == detail::Marker::None &&
+                rules->governs({tags.data(), tags.size()}, tag))
+                continue;
         if (layer_repeats < 0) {
             layer_repeats = finder.repeats(layer) ? 1 : 0;
             below_repeats = finder.repeats(below) ? 1 : 0;
@@ -764,18 +778,28 @@ void folds(Finder& finder, const Array& below, const Array& layer, size_t first,
             w.set_path(at.view());
             out.push_back(std::move(w));
         }
-        if (row.size() > 1 && under->size() > 1) folds(finder, *under, row, 1, tags, out);
+        if (row.size() > 1 && under->size() > 1)
+            folds<Ruled>(finder, *under, row, 1, tags, rules, out);
         tags.pop_back();
     }
+}
+
+void folds_of(Finder& finder, const Array& below, const Array& layer, Vec<Symbol>& tags,
+              const detail::WholeRules* rules, Vec<Error>& out) {
+    if (rules)
+        folds<true>(finder, below, layer, 0, tags, rules, out);
+    else
+        folds<false>(finder, below, layer, 0, tags, rules, out);
 }
 
 }  // namespace
 
 namespace config_internal {
-void fold_warnings(const Array& below, const Array& layer, Vec<Error>& out) {
+void fold_warnings(const Array& below, const Array& layer, const detail::WholeRules* rules,
+                   Vec<Error>& out) {
     Finder finder(default_allocator(MemoryKind::Config));
     Vec<Symbol> tags;
-    folds(finder, below, layer, 0, tags, out);
+    folds_of(finder, below, layer, tags, rules, out);
 }
 }  // namespace config_internal
 

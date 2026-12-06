@@ -100,7 +100,8 @@ if(BAKER_BUILD_SCRIPT)
     tools/test_explain.cpp
     tools/test_layers.cpp
     tools/test_reference_json.cpp
-    tools/test_structure.cpp)
+    tools/test_structure.cpp
+    tools/test_whole_tools.cpp)
   target_link_libraries(baker_tools_tests PRIVATE baker::tools baker_doctest_main
                         baker_alloc_counter)
   target_include_directories(baker_tools_tests PRIVATE support)

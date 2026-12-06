@@ -471,7 +471,7 @@ void check(const Config& cfg, const Context& ctx, CheckReport& report, const Che
         for (size_t i = 0; i < impl.layers.size(); ++i) {
             const auto& l = impl.layers[i];
             if (!l.options.enabled || !l.root) continue;
-            config_internal::fold_warnings(*stack, *l.root, folds);
+            config_internal::fold_warnings(*stack, *l.root, impl.rules_below(i), folds);
             stack = detail::merge_layer(*stack, *l.root, impl.rules_below(i), scratch);
         }
         if (folds.size() != before) report.warnings = List<Error>(folds);

@@ -673,20 +673,41 @@ repeats a tag would fold into its first record
 - **Which layers it governs.** A declaration governs the merges of the layers above the one
   that declares it, and scratch; never its own layer's or those below. A layer cannot change
   how the layers below it merged, and a layer that declares the field and writes it in the
-  same file adds it whole, as any key new to the stack is.
+  same file adds it whole, as any key new to the stack is. Only enabled layers declare: a
+  layer that is disabled, by `set_layer_enabled` or its `(when ...)` condition, takes its
+  `(@whole)` out of the merge until it is enabled again.
 - **What still merges.** The field's metadata merges key by key, so `(@desc ...)` below
   stays unless the layer gives its own. `(when #remove)` removes the field, and `#append`
   and `#drop` change its top-level children, as for any list: `(reward #append (reward_item
   (item gem) (count 1)))` adds a record. A verb deeper inside a whole field resolves against
   nothing, as in a key new to the stack.
-- **Where.** The merge finds a whole field by its shape's tag, `(@at ...)` path or `(@keyed)`
-  place. A shape reached only as another field's type governs no merge.
+- **Where.** The merge finds a whole field where its shape governs: by the shape's tag, its
+  `(@at ...)` path or its `(@keyed)` place, and wherever the shape is another field's type.
+  With `#shape (rule (@at rules) (@keyed) (when condition) (alts (list condition)))`, a
+  whole field of `condition` is whole at `rules.R.when` and in each record of
+  `rules.R.alts`. A shape that holds itself, `(condition (inner condition))`, is followed one
+  level: its whole fields are whole at `when`, not at `when.inner`. Mark the outer field
+  `(@whole)` instead when the whole expression is one value.
 - **Packs.** A softer pack may not add `(@whole)` to a harder pack's field: that is a
   warning, and the harder declaration stands. A field declared again without `(@whole)`
   stays whole.
 - **Views.** A whole field of a viewed shape must be `(@view no)`.
 - A field undeclared, or declared without `(@whole)`, merges by tag as before. Script in
   braces, `{...}`, is one value already.
+
+The tools treat a whole field as one value too:
+
+- **Rows.** `layer_effect`, `diff`, `explain`, a layer's check and `promote` give it as one
+  row, whose values are its children, one node each, tagged or not; its metadata are rows of
+  their own. A check warns of no list folding inside one.
+- **Edits.** `config.set` and write-back set a whole field whole; a path inside one is
+  refused, naming the field: "'rule/cond/all' is inside 'cond', which is one value
+  ((@whole)): set 'cond' whole". `promote` writes it whole.
+- **Checks.** The shape check checks the field by its type and does not walk into it: an
+  operator inside an expression is not checked against a shape of the same tag, and a
+  shape's `(@rule ...)` does not read it.
+- **IDs.** The kit's `format --baker-mint-ids TABLE` refuses a table inside a whole field:
+  its children are its value, not records.
 
 ### A shape that governs nothing
 

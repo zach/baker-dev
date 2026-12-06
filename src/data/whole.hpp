@@ -13,25 +13,29 @@
 
 namespace baker::detail {
 
-// One field marked (@whole), and where the merge finds it: under an array the shape governs,
-// by its tag anywhere (no `at`, not keyed), by its tag at the `at` path, or, keyed, any child
-// at the `at` path, as the shape walk's `governs` reads a shape.
+// One place a field marked (@whole) is found: the field `field` under an array whose
+// ancestors' tags, from the root's child down to its own, end with `path` (anywhere), or are
+// `path` (`anchored`); `*` in `path` matches any tag. A shape governs its own place: its tag
+// anywhere, its (@at ...) path and its tag, or, keyed, its (@at ...) path and any tag. A shape
+// that is another field's type is governed at that field's places too: the field's array is
+// the record, or, for a (list SHAPE), each tagged child of it (D336).
 struct WholeRule {
-    explicit WholeRule(const Allocator& a) : at(a) {}
-    Symbol shape;    // the governing shape's name
-    Vec<Symbol> at;  // its (@at ...) path, segments split at dots; `*` matches any tag
-    bool keyed = false;
+    explicit WholeRule(const Allocator& a) : path(a) {}
+    Vec<Symbol> path;
+    bool anchored = false;
     Symbol field;  // the whole field's name
 };
 
-// The rules a session's #shape forms make, in the order their shapes were first declared.
-// Built when a form changes them, then read-only: sessions copied from one another (a
-// Config's layers) share it.
+// The rules a session's #shape forms make, each whole field at each of its places, in the
+// order their shapes were first declared. Built when a form changes them, then read-only:
+// sessions copied from one another (a Config's layers) share it.
 struct WholeRules {
-    explicit WholeRules(const Allocator& a) : rules(a), names(a) {}
+    explicit WholeRules(const Allocator& a) : rules(a), names(a), shapes(a) {}
     Vec<WholeRule> rules;
     // A bit per symbol index for each field name a rule mentions: the merge's first test.
     Vec<uint64_t> names;
+    // The shapes a rule's places pass through, which a later form for one of them may move.
+    Vec<Symbol> shapes;
 
     // Whether the child `field` of the array whose ancestors' tags, from the root's child
     // down to the array's own, are `chain` is a whole field: a bit test on the field's name,
@@ -46,15 +50,22 @@ struct WholeRules {
     [[nodiscard]] bool governs(std::span<const Symbol> chain, Symbol field) const noexcept;
 };
 
-// Whether `form`, a #shape's, might change a session's rules: it marks a field (@whole), or
-// it names a shape that `rules` already holds (a new (@at ...) or (@keyed) moves its rules).
-// One pass over the form's children; the parser asks it of each #shape it records.
-[[nodiscard]] bool touches_rules(const Array& form, const WholeRules* rules) noexcept;
+// Whether a #shape form marks a field (@whole).
+[[nodiscard]] bool marks_whole(const Array& form) noexcept;
+
+// Whether `form`, a #shape's, might change the rules of a session some form of which marks a
+// field (@whole) (`marked`): it marks one itself, or, in such a session, it names a shape a
+// rule passes through (`rules`; null: every form might), or declares a field whose type may be
+// another shape. One pass over the form's children; the parser asks it of each #shape.
+[[nodiscard]] bool touches_rules(const Array& form, bool marked, const WholeRules* rules) noexcept;
 
 // The rules `shapes` make, combined in order as shape::Set::add combines them: a shape's
-// last (@at ...) holds, (@keyed) once is keyed, and a field marked (@whole) stays whole. A
-// softer pack's (@whole) on a field a harder pack declared is refused, as Set refuses it
-// (D145). Null when no field is whole. `packs` ranks the files.
+// last (@at ...) holds, (@keyed) once is keyed, a field takes its last type, and a field
+// marked (@whole) stays whole. A softer pack may not add (@whole) to a harder pack's field or
+// change its type, as Set refuses it (D145). Each whole field is placed where its shape is
+// reached, through other shapes' field types; a shape reached again through its own fields
+// (a recursive type) adds no further places. Null when no field is whole. `packs` ranks the
+// files.
 [[nodiscard]] Rc<WholeRules> build_whole_rules(std::span<const ShapeDecl> shapes,
                                                const LoadSession& packs, const Allocator& alloc);
 

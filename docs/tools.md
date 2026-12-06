@@ -395,7 +395,8 @@ project's directory. Before the layout it spells each field by its shape's name 
 uses a name the shape lists in `(@renamed_from ...)`.
 
 - `--baker-mint-ids TABLE` first writes an `(@id ...)` into each record of TABLE that has none,
-  or repeats another's, in the layer that declares the record.
+  or repeats another's, in the layer that declares the record. A TABLE inside a `(@whole)` field
+  is refused: its children are one value, not records.
 - `--baker-check` changes nothing and exits 1, listing each file that would change, for CI and
   a pre-commit hook.
 - `--baker-json` changes nothing and writes each file's edits as

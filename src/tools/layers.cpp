@@ -72,7 +72,8 @@ Expected<List<LayerEffectEntry>> layer_effect(const Config& cfg, std::string_vie
 
     const Source in_scratch{scratch_name()};
     Vec<Node> below;
-    const Vec<Leaf> leaves = leaves_of(*tree);
+    // A whole field is one row (D336), under the rules its merge obeys.
+    const Vec<Leaf> leaves = leaves_of(*tree, impl.rules_below(li ? *li : impl.layers.size()));
     size_t chars = 0;
     for (const Leaf& leaf : leaves) chars += leaf.path.size();
     ReportTexts text(leaves.size(), chars);
@@ -85,12 +86,17 @@ Expected<List<LayerEffectEntry>> layer_effect(const Config& cfg, std::string_vie
         e.op = op_of(*leaf.holder);
         e.source = li ? impl.located(impl.layers[*li], *leaf.holder) : in_scratch;
         const bool verb = detail::composes(*leaf.holder);
-        const bool has = below_nodes(*without, path, *leaf.holder, below);
+        // A whole field's value below is its children, tagged or not (D336).
+        const Array* whole = leaf.whole ? row_at(*without, path) : nullptr;
+        if (whole) whole_nodes(*whole, below);
+        const bool has = whole || (!leaf.whole && below_nodes(*without, path, *leaf.holder, below));
         if (has) e.below = list_of(below);
         e.stale = stale(*leaf.holder, has ? &below : nullptr);
         // The topmost other layer that supplies the path: it shadows this one if above it.
-        // Under a verb, the one that wrote the list it changes.
-        const auto s = impl.supplier(path, impl.layers.size(), li ? *li : SIZE_MAX, verb);
+        // Under a verb, the one that wrote the list it changes; for a whole field, the one
+        // that wrote it, values or arrays.
+        const auto s =
+            impl.supplier(path, impl.layers.size(), li ? *li : SIZE_MAX, verb || leaf.whole);
         const bool scratch_has = !is_scratch && impl.scratch_entry(path);
         if (scratch_has)
             e.below_source = in_scratch;
@@ -133,7 +139,9 @@ Expected<List<DiffEntry>> diff(const Config& cfg, std::string_view a, std::strin
     auto ta = tree_of(a), tb = tree_of(b);
     if (!ta) return Unexpected(std::move(ta).error());
     if (!tb) return Unexpected(std::move(tb).error());
-    const Vec<Leaf> la = leaves_of(**ta), lb = leaves_of(**tb);
+    // A whole field is one row in both (D336), under the rules of the whole stack.
+    const detail::WholeRules* rules = impl.rules_below(impl.layers.size());
+    const Vec<Leaf> la = leaves_of(**ta, rules), lb = leaves_of(**tb, rules);
     auto source = [&](std::string_view layer, const Leaf& l) {
         return layer == "scratch" ? Source{scratch_name()} : impl.located(layer, *l.holder);
     };
@@ -240,6 +248,7 @@ Expected<List<ExplainEntry>> explain(const Config& cfg, const Path& path) {
     // A renamed record is spelled by an alias in a layer that retunes it by the old key (D286).
     const Ref<Array> merged_root = cfg.root();
     const Array* merged = merged_root.get();
+    const bool whole = impl.whole_at(path);
     auto held = [&](const Array& tree) {
         Held h;
         detail::Resolved r;
@@ -265,7 +274,10 @@ Expected<List<ExplainEntry>> explain(const Config& cfg, const Path& path) {
         Path spelled;  // as this layer writes it: by an alias, for a renamed record
         if (detail::resolve_in_layer(tree, path, merged, r, &spelled) != detail::ResolveStatus::Ok)
             return h;
-        if (last_is_index(path) || (r.array && has_values(*r.array)))
+        if (whole && r.array) {  // one value: its children, tagged or not (D336)
+            whole_nodes(*r.array, h.nodes);
+            h.value = true;
+        } else if (last_is_index(path) || (r.array && has_values(*r.array)))
             h.value = value_nodes(tree, spelled, h.nodes);
         else
             h.subtree = true;
