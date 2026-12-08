@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 #include "dev_only.hpp"
 #include "ok.hpp"
 
@@ -412,3 +413,130 @@ TEST_CASE("a received layer's #shape is refused under data_only or scalars_only 
               .ok());
     CHECK(ok(cfg.check_layer_text("overlay", overlay, {.existing_only = true})).refusals.empty());
 }
+
+// --- Limits for received text (D337) ---
+
+namespace {
+
+// `n` names no other test interns: a run counter keeps them new if a case runs twice.
+std::string fresh_names(int n) {
+    static int run = 0;
+    ++run;
+    std::string t = "(recv_names";
+    for (int i = 0; i < n; ++i) t += " (rn" + std::to_string(run) + "_" + std::to_string(i) + " 1)";
+    return t + ")\n";
+}
+
+std::string many_nodes(int n) {
+    std::string t = "(recv_nodes (v";
+    for (int i = 0; i < n; ++i) t += " 1";
+    return t + "))\n";
+}
+
+// 10,000 nodes from macros, in a few hundred bytes.
+const char* const kMacroBomb =
+    "#define RA (1 1 1 1 1 1 1 1 1 1)\n#define RB (RA RA RA RA RA RA RA RA RA RA)\n"
+    "#define RC (RB RB RB RB RB RB RB RB RB RB)\n#define RD (RC RC RC RC RC RC RC RC RC RC)\n"
+    "(recv_macros RD)\n";
+
+void refused_by_limit(const Expected<LayerReport>& r, const char* what) {
+    REQUIRE_FALSE(r);
+    CHECK(r.error().code() == ErrorCode::Limit);
+    CHECK(to_string(r.error()).find(what) != std::string::npos);
+}
+
+void refused_by_limit(const Expected<void>& r, const char* what) {
+    REQUIRE_FALSE(r);
+    CHECK(r.error().code() == ErrorCode::Limit);
+    CHECK(to_string(r.error()).find(what) != std::string::npos);
+}
+
+}  // namespace
+
+TEST_CASE("received text reads within ConfigOptions::received: checks, the checker, and pushes") {
+    struct Case {
+        const char* name;
+        ParseLimits limits;
+        std::string (*text)();
+        const char* error;
+    };
+    const Case cases[] = {
+        {"names", {.max_new_symbols = 100}, [] { return fresh_names(300); }, "new names"},
+        {"nodes", {.max_nodes = 1000}, [] { return many_nodes(5000); }, "more than 1000 nodes"},
+        {"macros",
+         {.max_macro_nodes = 1000},
+         [] { return std::string(kMacroBomb); },
+         "nodes from macros"},
+    };
+    for (const Case& c : cases) {
+        INFO(std::string(c.name));
+        Config cfg({.tweaks = nullptr, .received = c.limits});
+        // The game's own layer is read with session()'s limits, the defaults, and passes.
+        REQUIRE(cfg.push_layer_text("base", "(recv_base 1)\n"));
+        const size_t layers = cfg.layers().size();
+        const LayerPolicy policy{.data_only = true};
+        refused_by_limit(cfg.check_layer_text("t.dta", c.text()), c.error);
+        refused_by_limit(cfg.check_layer_text("t.dta", c.text(), policy), c.error);
+        refused_by_limit(cfg.checker().check_text("t.dta", c.text()), c.error);
+        refused_by_limit(cfg.push_layer_text("t", c.text()), c.error);
+        refused_by_limit(cfg.push_layer_text("t", c.text(), {.policy = &policy}), c.error);
+        CHECK(cfg.layers().size() == layers);  // the refused pushes changed nothing
+        REQUIRE(cfg.push_layer_text("small", "(recv_small 1)\n"));
+        refused_by_limit(cfg.set_layer_text("small", c.text()), c.error);
+        CHECK(cfg.get<int>("recv_small") == 1);
+    }
+}
+
+TEST_CASE("a refused read of received text has added at most max_new_symbols names") {
+    Config cfg({.tweaks = nullptr, .received = {.max_new_symbols = 100}});
+    const std::string text = fresh_names(300);
+    const size_t before = Symbol::table_size();
+    refused_by_limit(cfg.check_layer_text("cap.dta", text), "more than 100 new names");
+    CHECK(Symbol::table_size() - before <= 100);
+    // Within the cap it reads: the same names, now known, cost nothing.
+    Config wide({.tweaks = nullptr});
+    REQUIRE(wide.check_layer_text("cap.dta", text));
+}
+
+TEST_CASE("the default limits for received text are tighter than the game's") {
+    const ConfigOptions options;
+    const ParseLimits game;
+    CHECK(options.received.max_new_symbols < game.max_new_symbols);
+    CHECK(options.received.max_nodes < game.max_nodes);
+    CHECK(options.received.max_macro_nodes < game.max_macro_nodes);
+    Config cfg({.tweaks = nullptr});
+    refused_by_limit(cfg.check_layer_text("big.dta", many_nodes(1 << 20)), "nodes");
+}
+
+TEST_CASE(
+    "a file layer reads with session()'s limits as they are, not as the layer below took them") {
+    TempDir dir;
+    Config cfg({.tweaks = nullptr, .received = {.max_nodes = 100}});
+    REQUIRE(cfg.push_layer("a", dir.write("a.dta", "(file_a 1)\n")));
+    // The game's own files are not received text: 5,000 nodes pass a 100-node received cap.
+    REQUIRE(cfg.push_layer("b", dir.write("b.dta", many_nodes(5000))));
+    // Lowered after both were read, the limit reaches the next file layer.
+    cfg.session().limits.max_nodes = 1000;
+    const auto r = cfg.push_layer("c", dir.write("c.dta", many_nodes(5000)));
+    REQUIRE_FALSE(r);
+    CHECK(r.error().code() == ErrorCode::Limit);
+    // read_session() shows them as of the last merge.
+    REQUIRE(cfg.push_layer("d", dir.write("d.dta", "(file_d 1)\n")));
+    CHECK(cfg.read_session().limits.max_nodes == 1000);
+}
+
+#if BAKER_ATOMIC_REFCOUNT_ENABLED  // a checker off the Config's thread needs atomic counts
+TEST_CASE("a checker on another thread reads received text within the Config's limits") {
+    Config cfg({.tweaks = nullptr, .received = {.max_nodes = 1000}});
+    REQUIRE(cfg.push_layer_text("base", "(recv_base 1)\n"));
+    const LayerChecker checker = cfg.checker();
+    bool small = false, big = false;
+    std::thread worker([&] {
+        small = checker.check_text("s.dta", "(recv_thread 1)\n").has_value();
+        big = checker.check_text("b.dta", many_nodes(5000)).has_value();
+    });
+    worker.join();
+    CHECK(small);
+    CHECK_FALSE(big);
+}
+#endif

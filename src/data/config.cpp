@@ -536,14 +536,19 @@ Expected<void> Config::Impl::read(const ReadContext& io, LayerState& layer,
     session->source_map = map.get();
     Vec<Dep> deps(alloc);
     Expected<Ref<Array>> root = Ref<Array>();
+    // The limits are the host's as they are now, not the copy the layer below took: received
+    // text has its own (ConfigOptions::received, D337).
+    session->limits = io.base.limits;
     if (layer.text) {
         // Received: from its text alone, never a cache and never another file (D142).
         session->text_only = session->refuse_includes = true;
+        session->limits = options.received;
         const uint64_t t0 = read_ns ? now() : 0;
         root = read_string(*layer.text, layer.path, *session);
         if (read_ns) *read_ns += now() - t0;
         session->text_only = before.text_only;
         session->refuse_includes = before.refuse_includes;
+        session->limits = io.base.limits;
     } else {
         const LoadSession::Reader& reader = before.reader();
         // Edit mode reads text, which keeps the source maps write-back needs.
@@ -1083,9 +1088,11 @@ void Config::Impl::refresh_read() {
         if (!l.path.empty() && l.after) top = &l.after;
     // A layer's session is read-only once built, so the same one needs no copy; the base
     // is the host's to change, so it is copied each time (D129).
-    if (top && as_read_from.get() == top->get()) return;
-    as_read = top ? **top : base;
-    as_read_from = top ? *top : nullptr;
+    if (!top || as_read_from.get() != top->get()) {
+        as_read = top ? **top : base;
+        as_read_from = top ? *top : nullptr;
+    }
+    as_read.limits = base.limits;  // the host's, as of this merge (D337)
 }
 
 void Config::Impl::commit(Config& c, ReloadRecord& rec, uint64_t& t) {

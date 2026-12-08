@@ -427,8 +427,14 @@ outside, changing nothing:
   in it, so the overlay reaches no file of the game's;
 - it reads it against the stack's packs, so an overlay whose `requires` names a newer base
   version is warned about;
+- it reads it within the limits for received text, `ConfigOptions::received`, as the push
+  does (see [Untrusted content](#untrusted-content));
 - it runs the validators over the stack with the overlay;
-- it reports the overlay's effect, refusals and warnings.
+- it reports the overlay's effect, refusals and warnings. The effect lists the values the
+  overlay changes and, apart from them, what it declares: an entry whose `declares` is
+  `#pack`, `#origin` or `#shape` is a declaration, at the pack's or shape's name or the
+  file an origin names, not a path in the data. A host that counts or lists the values an
+  overlay changes skips those entries.
 
 `cfg.check_layer(name, tree, policy)` does the same for a tree.
 
@@ -748,18 +754,32 @@ How a game delivers content after it ships (dev/background/content-updates.md).
   `Config::push_layer_text` sets both (D163).
 - **Bound the names outside text adds.** Symbols live until the program ends, so overlays
   read all session long, mods, or a console that uses unique IDs as symbols add to them with
-  every read. `ParseLimits::max_new_symbols` (on the session's `limits`) caps the names a
-  read may add that the program had not seen: past it the read fails with
-  `ErrorCode::Limit`. The default, 1,048,576, suits the game's own data; set it far lower
-  for text you do not trust: at the default, one read can keep about 74 MB of names for the
-  rest of the session (about 74 bytes a name). A name already interned costs nothing, so
-  reading the same overlay again counts none (D253, D268).
+  every read. `ParseLimits::max_new_symbols` caps the names a read may add that the program
+  had not seen: past it the read interns no more and fails with `ErrorCode::Limit`, having
+  added at most that many. The default, 1,048,576, suits the game's own data: at that, one
+  read can keep about 74 MB of names for the rest of the session (about 74 bytes a name).
+  A name already interned costs nothing, so reading the same overlay again counts none
+  (D253, D268).
 - **Bound what macros expand to.** A macro that uses a macro multiplies, so ten lines can
   ask for ten billion nodes. `ParseLimits::max_macro_nodes` caps the nodes a read takes
   from macros, each use counting all of its body, arrays and what they hold included, so
   the read fails with `ErrorCode::Limit` before it builds them. The default, 1,048,576,
   refuses such a text in about 20 ms and 20 MB; a project's colors and constants take a
-  few thousand. For text you do not trust, lower it and `max_nodes` both (D306).
+  few thousand (D306).
+- **Received text has its own limits.** A Config reads the game's files with `session()`'s
+  limits and text it is handed with `ConfigOptions::received`: `push_layer_text`,
+  `set_layer_text`, `check_layer_text` and a `LayerChecker`'s `check_text`, with a policy or
+  without. Their defaults are tight, 16,384 new names, 1,048,576 nodes and 65,536 nodes from
+  macros, so an overlay or a mod is bounded without lowering the game's own. A host that
+  sends larger layers raises them (D337):
+
+  ```cpp
+  baker::Config cfg({.received = {.max_nodes = 1u << 22, .max_new_symbols = 1u << 16,
+                                  .max_macro_nodes = 1u << 16}});
+  ```
+
+  A loader that reads untrusted text itself, with `read_string`, sets the same on its
+  session's `limits`.
 - **Bound the script it runs** with the
   [budgets for script you did not write](#budgets-for-script-you-did-not-write).
 

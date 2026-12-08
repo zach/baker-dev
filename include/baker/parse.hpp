@@ -81,15 +81,15 @@ struct ParseLimits {
     // until the program ends, so text read again and again (overlays, mods, a console) that
     // uses unique IDs as symbols would grow them without bound. A read that passes it fails
     // with ErrorCode::Limit; the names it interned stay. Strings are not interned, and a name
-    // seen before costs nothing, so a second read of the same text counts none. Lower it for
-    // text you do not trust. Loading a binary cache is not counted.
+    // seen before costs nothing, so a second read of the same text counts none. Past it the
+    // read interns no more, so a refused read has added at most this many. A Config reads
+    // text it is handed with ConfigOptions::received. Loading a binary cache is not counted.
     uint64_t max_new_symbols = uint64_t{1} << 20;
     // Nodes a top-level read takes from macros: each use of a macro counts every node of its
     // body, the arrays in it and what they hold, whether the use copies them or shares them.
     // Macros that use macros multiply, so a few hundred bytes of text could otherwise ask for
     // billions of nodes; past this the read fails with ErrorCode::Limit before it builds
-    // them. A project's colors and constants take a few thousand. Lower it for text you do
-    // not trust.
+    // them. A project's colors and constants take a few thousand.
     uint64_t max_macro_nodes = uint64_t{1} << 20;
 };
 

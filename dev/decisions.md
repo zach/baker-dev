@@ -13184,3 +13184,60 @@ The tools read a whole field as one value.
   - `RuleWalker` seals by a shape's own place, not through nested types.
   - `config.set`, write-back and `diff` read the top of the stack's rules.
   - `CHANGELOG.md` is step 10's.
+
+## D337. Received text reads within its own limits; a refused read keeps at most the cap
+
+*From a host's requirement: bound what reading text it received may cost, apart from the
+game's own data (`dev/received-text-limits.md`, the owner's answers of 2026-12-08).* Measured
+at 0.10.0, `check_layer_text` and `LayerChecker::check_text` honoured none of the three parse
+limits, and `push_layer_text` honoured them only when they were set before the game's own
+layers were read, so they capped that data too.
+
+- **Why the checks passed.** They read with a copy of `read_session()`, which before the
+  first merge is a default session, whatever `session()` held. And each layer reads with a
+  copy of the session after the layer below it, limits included, so limits set on
+  `session()` later never reached a layer above one already read.
+- **`ConfigOptions::received`** (the owner): a `ParseLimits` for every read of text the host
+  hands the Config, set once with it. `Impl::read` gives a text layer's read these limits,
+  and a file layer's `session()`'s as they are now; that covers `push_layer_text`,
+  `set_layer_text` and the re-read of a text layer when a layer below it changes.
+  `check_layer_text` sets them on its session copy; a `LayerChecker` copies them into its
+  state, so a check on another thread honours them. Under a policy or without one.
+- **Tight defaults** (the owner): 16,384 new names, 1,048,576 nodes and 65,536 nodes from
+  macros; depth and includes as `ParseLimits`. Breaking: a host that pushes larger text
+  raises them. Every test in the suite reads within them.
+- **`session().limits` is live for file layers.** A file layer reads with the limits
+  `session()` holds when it is read, and `read_session()` carries them as of the last merge
+  (`refresh_read` sets them even when it keeps the same session).
+- **An exact cap.** The symbol table counted a new name after interning it, so a refused read
+  kept the cap and one more. `Table::add` now checks the read's counter first: at the cap it
+  counts the name, trips the node limit and returns the empty symbol, interning nothing, so
+  the read fails at its next node as before, having added at most the cap. A name another
+  thread interned since the probe is refused too; the read fails all the same. The check is
+  on `add`, which is already out of line and takes the lock; the lock-free probe for a known
+  name is unchanged. The file's own name counts, as before.
+- **Declarations in a layer's effect** (the same host's other requirement) need no change:
+  since D261 each `LayerEffectEntry` marks a declaration with `declares` (`#pack`, `#origin`,
+  `#shape`), and the console's reply and the kit's listing carry it. `LayerReport::effect`'s
+  comment and the cookbook now say how a host that counts values skips them.
+
+Results. Tests: each of the three limits refuses text past it in `check_layer_text` (with and
+without a policy), `LayerChecker::check_text`, `push_layer_text` (with and without) and
+`set_layer_text`, after a base layer was pushed, changing nothing; a refused read adds at most
+the cap; the defaults are tighter than the game's and refuse 1M nodes; a file layer honours
+`session()` limits lowered after the layers below it were read; and a checker on another
+thread refuses past its Config's limits.
+
+Instructions per operation (`tools/count_instructions.py`, Release, against 011cd38):
+
+| case | 011cd38 | D337 | change |
+|---|---:|---:|---:|
+| parse | 1,916,066.6 | 1,917,086.0 | +0.05% |
+| check | 3,918,251.5 | 3,919,210.0 | +0.02% |
+| lookup | 209.0 | 209.0 | +0.00% |
+| set | 690.0 | 689.0 | -0.14% |
+| merge_stack | 560,744.7 | 560,689.2 | -0.01% |
+
+Wall clock (`tools/bench_compare.py`, 5 runs a side): no row's range moved apart. Parse
+22.0 ms both; `check_layer_text` 341.1 → 344.2 us, `push_layer_text` with a policy 414.7 →
+400.9 us, `LayerChecker::check_text` 316.6 → 317.9 us, each within the other's range.

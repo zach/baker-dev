@@ -20,8 +20,9 @@ struct InternSite {
 InternSite set_intern_site(InternSite site) noexcept;
 
 // The names a read interns that are new to the table, against ParseLimits::max_new_symbols.
-// Past the limit, the table sets *trip to trip_at, the read's node limit, so the parser's
-// node check, which it makes anyway, fails next and finds why here.
+// At the limit, the table interns no more for the read: a new name counts, reads as the empty
+// symbol, and sets *trip to trip_at, the read's node limit, so the parser's node check, which
+// it makes anyway, fails next and finds why here.
 struct NewSymbols {
     uint64_t count = 0;
     uint64_t limit = 0;

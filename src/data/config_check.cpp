@@ -467,9 +467,12 @@ LayerReport run_check(const Basis& b, std::string_view name, const Ref<Array>& c
 // Reads a candidate's text as push_layer_text does, with `session` (a copy of the stack's
 // read session, so its packs meet the stack's), then checks it on `b`.
 Expected<LayerReport> check_text_on(const Basis& b, std::string_view name, std::string_view text,
-                                    LoadSession& session, const LayerPolicy& policy) {
-    // Text only and reaching no other file, as a layer from outside must be (D142).
+                                    LoadSession& session, const ParseLimits& limits,
+                                    const LayerPolicy& policy) {
+    // Text only and reaching no other file, as a layer from outside must be (D142), within
+    // the limits for received text (D337).
     session.text_only = session.refuse_includes = true;
+    session.limits = limits;
     session.clear_autorun();
     const size_t known = session.warnings().size();
     auto tree = read_string(text, name, session);
@@ -585,6 +588,7 @@ Expected<LayerReport> Config::check_layer_text(std::string_view name, std::strin
     session.clear_autorun();
     const size_t known = session.warnings().size();
     session.text_only = session.refuse_includes = true;
+    session.limits = impl_->options.received;  // the limits for received text (D337)
     auto tree = read_string(text, name, session);
     if (!tree) return Unexpected(std::move(tree).error());
     const auto all = session.warnings();
@@ -605,6 +609,7 @@ struct LayerChecker::State {
     Vec<Ref<Array>> layers{alloc};
     Vec<Symbol> names{alloc};
     LoadSession session{alloc};
+    ParseLimits received;                      // ConfigOptions::received (D337)
     Vec<Config::Validator> validators{alloc};  // the any_thread ones
     bool left_out = false;                     // and there were others
     bool aliases = false;                      // some layer has an (@aka ...) (D286)
@@ -681,7 +686,7 @@ Expected<LayerReport> LayerChecker::check_text(std::string_view name, std::strin
     auto report = on_state(*state_, [&](const Basis& b) {
         LoadSession session(state_->alloc);
         session = state_->session;
-        return check_text_on(b, name, text, session, policy);
+        return check_text_on(b, name, text, session, state_->received, policy);
     });
     if (report) stamp(*report, text_subject(name, text), policy);
     return report;
@@ -703,6 +708,7 @@ LayerChecker Config::checker(const Allocator& allocator) const {
             st.names.emplace_back(l.name);
         }
     st.session = impl_->as_read;
+    st.received = impl_->options.received;
     st.whole = impl_->shared_rules_below(impl_->layers.size());
     st.session.allocator = &st.alloc;  // a candidate's tree is the checker's
     for (const Impl::Check& v : impl_->validators) {

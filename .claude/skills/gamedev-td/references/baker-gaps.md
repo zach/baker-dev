@@ -51,7 +51,7 @@ its own D-entries.
 
 ## Gap status
 
-**Status, 2026-12-06: five hosts' requirements are built (D326–D336); items 62–72 below
+**Status, 2026-12-08: six hosts' requirements are built (D326–D337); items 62–72 below
 their table are what they leave open.**
 
 **Status, 2026-11-10: the 2026-11 review's 32 findings are closed or decided (D306–D325);
@@ -189,7 +189,7 @@ Left open from it, each recorded in its D-entry:
 
 The review's "note" items (`dev/td-review-2026-11.md`, Notes) were recorded, not fixed.
 
-## Hosts' requirements, 2026-12 (D326–D336)
+## Hosts' requirements, 2026-12 (D326–D337)
 
 Five requirements hosts brought, built from their notes (`dev/requirements-0003-0005.md` for
 the last three): evaluation as a function of its inputs, many Configs on many threads, events
@@ -208,6 +208,7 @@ its hot path to this skill; the D-entries hold the instruction counts.
 | A bound before running | D334 | **closed**: `cost_bound` and `CheckOptions::costs`, equal to what a run spends on straight-line code; tool code, not linked unless called |
 | All or nothing | D335 | **closed**: `EvalLimits::atomic`, one warm journal, `Args::on_rollback`; off, one flag test on each path that changes state, none on a call |
 | Whole fields in the tools | D336 | **closed**: rules from enabled layers only, through nested types; rows, folds, edits, the shape walk, `format`, mint, shapes JSON 1.9 |
+| Received text within its own limits | D337 | **closed**: `ConfigOptions::received` (tight defaults) for every read of text a host hands the Config, checks and the checker included; `session().limits` live for file layers; a refused read adds at most the cap, checked on the symbol table's out-of-line add, the probe unchanged (parse +0.05%) |
 
 Left open from them, each recorded in its D-entry:
 

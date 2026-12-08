@@ -3,6 +3,19 @@
 Baker's releases, newest first. Versions follow [semantic versioning](https://semver.org);
 before 1.0.0, a minor version may change the API.
 
+## Unreleased
+
+- **Breaking: text a host hands a Config reads within its own limits,**
+  `ConfigOptions::received`: `push_layer_text`, `set_layer_text`, `check_layer_text` and a
+  `LayerChecker`'s `check_text`, with a policy or without. The defaults are tight: 16,384
+  new names, 1,048,576 nodes and 65,536 nodes from macros. A host that sends larger layers
+  raises them. Before, the checks honoured no limit at all, and a push honoured `session()`'s
+  only if they were set before the game's own layers were read, which capped those too.
+- **Changed: a file layer reads with `session()`'s limits as they are when it is read,** not
+  as the layer below it took them, and `read_session()` shows them as of the last merge.
+- **Fixed: a read refused for `max_new_symbols` has added at most that many names.** It kept
+  one more before.
+
 ## 0.10.0 - 2026-12-06
 
 This release is for script and data you did not write: a step budget for one evaluation,

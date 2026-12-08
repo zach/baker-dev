@@ -142,6 +142,14 @@ private:
     // A name the lock-free probe did not find: out of line, so the probe compiles as it would
     // alone.
     BAKER_NOINLINE const detail::SymbolEntry* add(std::string_view text, uint64_t hash) {
+        // A read past its ParseLimits::max_new_symbols interns no more: the name reads as the
+        // empty symbol, and the read fails at its next node (count_new_symbols). A name
+        // interned since the probe would cost nothing, but the read fails all the same.
+        if (detail::NewSymbols* n = this_new_symbols; n && n->count >= n->limit) {
+            ++n->count;
+            *n->trip = n->trip_at;
+            return &detail::kEmptySymbolEntry;
+        }
         const detail::SymbolEntry* e = nullptr;
         const detail::SymbolEntry* clash = nullptr;  // an earlier name with this hash
         {

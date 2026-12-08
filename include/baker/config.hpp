@@ -137,6 +137,15 @@ struct ConfigOptions {
     // from it, in place of their files, and the registered tables it holds in place of
     // building them. Copied by the Config; empty: none.
     std::string_view stack_image = {};
+    // The limits of every read of text the host hands the Config, in place of session()'s:
+    // push_layer_text, set_layer_text and the text layers' re-reads, check_layer_text, and
+    // a LayerChecker's check_text. Received text needs far less than the game's own files,
+    // and symbols live until the program ends, so these are tight; raise them for a host
+    // that sends large layers. A read past one fails with ErrorCode::Limit and changes
+    // nothing, having added at most max_new_symbols names.
+    ParseLimits received = {.max_nodes = uint64_t{1} << 20,
+                            .max_new_symbols = uint64_t{1} << 14,
+                            .max_macro_nodes = uint64_t{1} << 16};
 };
 
 // What a layer may change (Config::check_layer, LayerOptions::policy). Each rule is off by
@@ -352,9 +361,11 @@ private:
 // Config::check_layer: a candidate layer's effect, and the verdicts on it, before it takes
 // effect.
 struct LayerReport {
-    List<LayerEffectEntry> effect;  // what it would change, as layer_effect reports it
-    List<Error> refusals;           // the policy's, located; any refuses the layer
-    List<Error> warnings;           // the validators' over the stack with it, and the read's
+    // What it would change, as layer_effect reports it: its values, and apart from them what
+    // its read declared (an entry whose `declares` is set), which is not a path in the data.
+    List<LayerEffectEntry> effect;
+    List<Error> refusals;  // the policy's, located; any refuses the layer
+    List<Error> warnings;  // the validators' over the stack with it, and the read's
     CheckStamp stamp;
     [[nodiscard]] bool ok() const noexcept { return refusals.empty(); }
 };
@@ -531,8 +542,9 @@ public:
                                             LayerOptions options = {});
     // A layer from text the host received (over the network, from a mod store): read as a
     // file layer is, against the session below it, so its packs, origin, and #autorun are
-    // recorded; but from `text` alone, never through a cache, and an #include or #merge in
-    // it is refused. `name` is also the file its sources name, such as
+    // recorded; but from `text` alone, never through a cache, within the limits for
+    // received text (ConfigOptions::received), and an #include or #merge in it is refused.
+    // `name` is also the file its sources name, such as
     // "received/balance@3.dta". The Config keeps the text, to read it again when a layer
     // below changes; reload() never does. Write-back refuses its values: it has no file.
     [[nodiscard]] Expected<void> push_layer_text(std::string_view name, std::string_view text,
@@ -747,12 +759,14 @@ public:
 
     // The session each layer is read with: include_dirs, defines, limits, reader, pack
     // levels. Each layer reads a copy of it, so what the files declare (packs, origins) is
-    // not here; read_session() has that.
+    // not here; read_session() has that. Its limits are the file layers', as they are when
+    // each is read; received text reads with ConfigOptions::received.
     [[nodiscard]] LoadSession& session() noexcept;
     // What the layers' files declared, as read (D110): a copy of the session after the last
     // file layer was read, with every layer's packs, origins, macros, and defines (a
     // disabled layer's too: layers read in order, each over the one below). Refreshed at
-    // every merge, before the validators run; its address is stable for the Config's life,
+    // every merge, before the validators run, with session()'s limits as of that merge; its
+    // address is stable for the Config's life,
     // so it is the session to give check, check_validator, to_json, and reference:
     //   cfg.add_validator(baker::check_validator(ctx, {.packs = &cfg.read_session()}));
     [[nodiscard]] const LoadSession& read_session() const noexcept;
@@ -823,7 +837,8 @@ public:
     [[nodiscard]] Expected<LayerReport> check_layer(std::string_view name, const Ref<Array>& root,
                                                     const LayerPolicy& policy = {}) const;
     // The same for text a host received, read as push_layer_text reads it (never a cache,
-    // and no #include), with the session the stack's layers read with, so its packs'
+    // no #include, within ConfigOptions::received), with the session the stack's layers
+    // read with, so its packs'
     // requires and versions are checked against the stack's packs; the read's warnings join
     // the report's.
     [[nodiscard]] Expected<LayerReport> check_layer_text(std::string_view name,
